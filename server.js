@@ -1,23 +1,16 @@
 /* =====================================================================
-   NOXBALL MAÇ SUNUCUSU  (Render)   v2.5
+   NOXBALL MAÇ SUNUCUSU  (Render)   v2.6
    - SADECE maçı yönetir: fizik, skor, geri sayım, gol, bitiş. Hesap/kupa/eşleşme YOKTUR (hepsi Hugging Face'te).
    - Hugging Face oyuncuları eşleyince her oyuncuya İMZALI BİR BİLET verir (HMAC, MAC_SECRET ile).
    - Maç bitince sonuç, imzalı bir HTTP isteğiyle Hugging Face'e bildirilir.
+   v2.6: KAMERA SÜRÜMÜ. Takım modlarında saha gerçekten büyütüldü (ZOOM 2v2: 1.9, 3v3: 2.4), diskler/top saha oranında küçültüldü (DK 1.25 / 1.45).
+         İstemci artık sahayı ekrana sığdırmaz; kamera topu ve oyuncuyu takip eder. Kale genişliği (GK) saha büyüklüğüne göre ayarlandı.
+         ZOOM / DK / GK değerleri oyun.html'deki TAKIM_ZOOM / TAKIM_DK / TAKIM_GK ile AYNI olmalıdır.
    v2.5: yarı saha kuralı 5 sn -> 8 sn.
-   v2.4: bot biraz daha yavaş (6.0) • takım modlarında saha büyütüldü (ZOOM/DK) ve kale genişletildi (GK) • takım arkadaşı insan topa yakınsa bot topa atlamaz.
-   v2.3:
-     - BOT YAVAŞLATILDI: hareket hızı ~%40 düşürüldü, vuruş / savunma hız çarpanları da kısıldı (insana yakın tempo).
-     - BOT DUVAR SIKIŞMASI: top yan/arka duvarda (orta çizgi dahil, her iki yarıda) ~1.2 sn kıpırdamazsa botlar geri çekilir.
-       Geri çekilme süresi rastgeledir (iki botun aynı anda dönüp tekrar sıkıştırması engellenir).
-   v2.2:
-     - SANTRA: gol yiyen takıma santra verilir. Rakip diskler santra çemberini (gol yiyen takımın renginde çizgi) geçemez.
-       Santra takımı topa dokununca ya da 10 sn geçince kısıt kalkar.
-     - YARI SAHA KURALI: top bir takımın yarı sahasında uzun süre kalırsa rakibe +1 gol (v2.5: 8 sn, istemci 5. saniyede uyarır).
-     - BOT: duvardaki topa duvar boyunca / içeri doğru vurur, sürekli bastırmaz (vuruş + geri çekilme).
-   v2.1:
-     - Takım modlarında disk ve top büyütüldü (DK): ekranda 3v3'te de küçülmez. Tüm diskler aynı boyutta.
-     - "Vurdum ama top gitmedi" hatası düzeltildi: top duvara/direğe sıkışınca artık duvar boyunca kayar.
-     - Bot zekası yeniden yazıldı: top yörüngesi tahmini, hedefe doğru vuruş, kaleci, destek, rakip kaleye nişan.
+   v2.4: bot biraz daha yavaş • takım arkadaşı insan topa yakınsa bot topa atlamaz.
+   v2.3: bot yavaşlatıldı • bot duvar sıkışması kırıcı (rastgele geri çekilme).
+   v2.2: SANTRA (rakip diskler santra çemberini geçemez) • YARI SAHA KURALI • botun duvardaki topa vuruşu.
+   v2.1: takım modları • "vurdum ama top gitmedi" duvar kayma düzeltmesi • bot zekası yeniden yazıldı.
    Biletteki  m: 2|3  takım boyutu (2v2 / 3v3), s = takım içi sıra (0..m-1). m yoksa 1v1.
    Roller: 1v1 a,b | 2v2 mavi=a,b kırmızı=c,d | 3v3 mavi=a,b,c kırmızı=d,e,f | bot maçı: insanlar a,b,c...
    Ortam değişkenleri: MAC_SECRET, HF_URL, PORT
@@ -49,11 +42,12 @@ const KOPMA_TOLERANS = 6000;
 const SUSKUNLUK_MS = 7000;
 const ODA_BEKLEME_MS = 80000;
 
-// Saha büyütme (ZOOM) ve disk/top büyütme (DK). oyun.html'deki TAKIM_ZOOM / TAKIM_DK ile AYNI olmalı.
-// Ekranda disk boyu = 24*DK/ZOOM sabit kalır (2v2: 22.2px, 3v3: 21.7px): saha büyür, oyuncu/top ekran boyutu değişmez. Top = 14*DK.
-const ZOOM = { 1: 1, 2: 1.75, 3: 2.2 };
-const DK = { 1: 1, 2: 1.62, 3: 1.99 };     // ekran boyutu 24*DK/ZOOM sabit kalır (≈22px)
-const GK = { 1: 70, 2: 88, 3: 92 };         // kale yarı genişliği (f ile çarpılır). Takım modlarında kale genişletildi: gol atmak kolaylaştı
+// Saha büyütme (ZOOM), disk/top büyütme (DK) ve kale yarı genişliği (GK). oyun.html'deki TAKIM_ZOOM / TAKIM_DK / TAKIM_GK ile AYNI olmalı.
+// Saha 320f x 530f dünya birimidir. İstemci kamerayla gezer; diskin ekran boyu ~22px sabit kalır (24*DK*kamera ölçeği).
+// 2v2: saha 608x1007, disk r=30  |  3v3: saha 768x1272, disk r=34.8  |  1v1: saha 320x530, disk r=24. Top yarıçapı = 14*DK.
+const ZOOM = { 1: 1, 2: 1.9, 3: 2.4 };
+const DK = { 1: 1, 2: 1.25, 3: 1.45 };
+const GK = { 1: 70, 2: 80, 3: 84 };         // kale yarı genişliği = GK*f  (2v2: 152, 3v3: 201.6)
 function geo(T) {
   const f = ZOOM[T], dk = DK[T], w = 320 * f, h = 530 * f, cx = 40 + w / 2;
   return { f, dk, dr: 24 * dk, br: 14 * dk, direk: DIREK_R * f, sol: 40, ust: 35, w, h, sag: 40 + w, alt: 35 + h, mid: 35 + h / 2, cx, kSol: cx - GK[T] * f, kSag: cx + GK[T] * f };
@@ -239,10 +233,10 @@ function santraSifirla(o) {
    Bakış: botun kendi kalesi y küçük, rakip kalesi y büyük olacak şekilde çevrilir (V()).
    Her tick: topun yörüngesi tahmin edilir -> en erken yetişen disk "forvet" olur, topun ARKASINA geçip rakip kaleye doğru vurur;
    en geride kalan "kaleci" olur (top kaleye gidiyorsa yörüngeyi keser), kalanlar "destek" olur (orta saha).
-   v2.3: hız düşürüldü (insana yakın tempo) ve duvar sıkışması her yerde (orta çizgi dahil) kırılır. */
-const BOT_HIZ = 6.0;                       // diskin tick başına gerçek hızı (1v1 ölçeği); büyük sahada sqrt(f) ile büyür  (v2.2: 11.5, v2.3: 6.8)
-const BOT_VURUS = 1.2;                     // vuruş anı hız çarpanı  (v2.2: 1.35)
-const BOT_SAVUNMA = 1.15;                  // tehdit anı savunma hız çarpanı (v2.2: 1.2-1.4)
+   Hız insana yakın tutulur; duvar sıkışması her yerde (orta çizgi dahil) kırılır. */
+const BOT_HIZ = 6.0;                       // diskin tick başına gerçek hızı (1v1 ölçeği); büyük sahada sqrt(f) ile büyür
+const BOT_VURUS = 1.2;                     // vuruş anı hız çarpanı
+const BOT_SAVUNMA = 1.15;                  // tehdit anı savunma hız çarpanı
 const SIKISMA_ADIM = 75;                   // top duvarda ~1.2 sn kıpırdamazsa geri çekil
 function topIz(o, n) {                     // topun n tick sonrasını tahmin et (duvar sekmeli, disksiz)
   const t = o.top, G = o.G, r = t.r, out = [];
@@ -353,7 +347,7 @@ function botTakim(o, renk, slotlar, insanlar) {
       const boyunca = rx * ux + ry * uy, dik = -rx * uy + ry * ux, yakin = Math.hypot(rx, ry);
       const hizali = boyunca < -minM * 0.4 && Math.abs(dik) < minM * 0.8 + 12;   // topun arkasında, vuruş çizgisinin üzerindeyiz
       st.bek = hizali ? st.bek + 1 : 0;
-      // VURUŞ ZAMANLAMASI: gelen top yaklaşınca (?8 tick) ya da duran top için kısa bir bekleyişten sonra vur; hemen atılma yok
+      // VURUŞ ZAMANLAMASI: gelen top yaklaşınca (<=8 tick) ya da duran top için kısa bir bekleyişten sonra vur; hemen atılma yok
       let vur = hizali && yakin < minM + 90 * f && (hizTop > 2 ? kk <= 8 : st.bek >= 14);
       // Vuruş en fazla 8 adım sürer, sonra 30 adım geri çekilip yeniden hizalanır: top duvara sıkıştırılmaz
       if (vur) {
@@ -594,7 +588,7 @@ const server = http.createServer((req, res) => {
   const yol = req.url.split('?')[0];
   if (yol === '/health' || yol === '/') {
     res.writeHead(200, Object.assign({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, CORS));
-    return res.end(JSON.stringify({ ok: 1, odalar: odalar.size }));
+    return res.end(JSON.stringify({ ok: 1, v: '2.6', odalar: odalar.size }));
   }
   res.writeHead(404, CORS); res.end();
 });
@@ -685,4 +679,4 @@ setInterval(() => {
 }, 20000);
 
 ['SIGTERM', 'SIGINT'].forEach(s => process.on(s, () => process.exit(0)));
-server.listen(PORT, () => console.log('NOXBALL maç sunucusu v2.5 :' + PORT));
+server.listen(PORT, () => console.log('NOXBALL maç sunucusu v2.6 :' + PORT));
