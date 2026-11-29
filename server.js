@@ -1,8 +1,12 @@
 /* =====================================================================
-   NOXBALL MAÇ SUNUCUSU  (Render)   v2.2
+   NOXBALL MAÇ SUNUCUSU  (Render)   v2.3
    - SADECE maçı yönetir: fizik, skor, geri sayım, gol, bitiş. Hesap/kupa/eşleşme YOKTUR (hepsi Hugging Face'te).
    - Hugging Face oyuncuları eşleyince her oyuncuya İMZALI BİR BİLET verir (HMAC, MAC_SECRET ile).
    - Maç bitince sonuç, imzalı bir HTTP isteğiyle Hugging Face'e bildirilir.
+   v2.3:
+     - BOT YAVAŞLATILDI: hareket hızı ~%40 düşürüldü, vuruş / savunma hız çarpanları da kısıldı (insana yakın tempo).
+     - BOT DUVAR SIKIŞMASI: top yan/arka duvarda (orta çizgi dahil, her iki yarıda) ~1.2 sn kıpırdamazsa botlar geri çekilir.
+       Geri çekilme süresi rastgeledir (iki botun aynı anda dönüp tekrar sıkıştırması engellenir).
    v2.2:
      - SANTRA: gol yiyen takıma santra verilir. Rakip diskler santra çemberini (gol yiyen takımın renginde çizgi) geçemez.
        Santra takımı topa dokununca ya da 10 sn geçince kısıt kalkar.
@@ -228,11 +232,15 @@ function santraSifirla(o) {
   o.sonVuran = 'mavi'; o.bs = {};
 }
 
-/* ---------------- BOT v2 ----------------
+/* ---------------- BOT v3 ----------------
    Bakış: botun kendi kalesi y küçük, rakip kalesi y büyük olacak şekilde çevrilir (V()).
    Her tick: topun yörüngesi tahmin edilir -> en erken yetişen disk "forvet" olur, topun ARKASINA geçip rakip kaleye doğru vurur;
-   en geride kalan "kaleci" olur (top kaleye gidiyorsa yörüngeyi keser), kalanlar "destek" olur (orta saha). */
-const BOT_HIZ = 11.5;                      // diskin tick başına gerçek hızı (1v1 ölçeği); büyük sahada sqrt(f) ile büyür
+   en geride kalan "kaleci" olur (top kaleye gidiyorsa yörüngeyi keser), kalanlar "destek" olur (orta saha).
+   v2.3: hız düşürüldü (insana yakın tempo) ve duvar sıkışması her yerde (orta çizgi dahil) kırılır. */
+const BOT_HIZ = 6.8;                       // diskin tick başına gerçek hızı (1v1 ölçeği); büyük sahada sqrt(f) ile büyür  (v2.2: 11.5)
+const BOT_VURUS = 1.2;                     // vuruş anı hız çarpanı  (v2.2: 1.35)
+const BOT_SAVUNMA = 1.15;                  // tehdit anı savunma hız çarpanı (v2.2: 1.2-1.4)
+const SIKISMA_ADIM = 75;                   // top duvarda ~1.2 sn kıpırdamazsa geri çekil
 function topIz(o, n) {                     // topun n tick sonrasını tahmin et (duvar sekmeli, disksiz)
   const t = o.top, G = o.G, r = t.r, out = [];
   let x = t.x, y = t.y, vx = t.vx, vy = t.vy;
@@ -264,10 +272,11 @@ function botTakim(o, renk, slotlar) {
   const iz = topIz(o, 45).map(p => ({ x: p.x, y: V(p.y) }));
   const bx = t.x, by = V(t.y), hizTop = Math.hypot(t.vx, t.vy);
 
-  // Döngü kırıcı: top kendi yarı sahamızda duvar/köşede ~1.5 sn aynı yerde kalıyorsa geri çekil, açıyı değiştir
+  // Döngü kırıcı: top duvar/köşede (HER YERDE, orta çizgi dahil) ~1.2 sn aynı yerde kalıyorsa geri çekil, açıyı değiştir.
+  // Geri çekilme süresi rastgele: iki bot aynı anda dönüp topu yine sıkıştırmasın.
   const st = o.bs[renk] || (o.bs[renk] = { sx: 0, sy: 0, n: 0, geri: 0, varyant: 0, bek: 0, vBas: 0 });
   const duvarYakin = (px, py) => px - G.sol < t.r + 36 * f || G.sag - px < t.r + 36 * f || py - G.ust < t.r + 30 * f;
-  if (duvarYakin(bx, by) && by < G.mid && Math.hypot(bx - st.sx, by - st.sy) < 60 * f) { if (++st.n > 90) { st.n = 0; st.geri = 50; st.varyant = (st.varyant + 1) % 3; } }
+  if (duvarYakin(bx, by) && Math.hypot(bx - st.sx, by - st.sy) < 60 * f) { if (++st.n > SIKISMA_ADIM) { st.n = 0; st.geri = 40 + ((Math.random() * 45) | 0); st.varyant = (st.varyant + 1) % 3; } }
   else { st.sx = bx; st.sy = by; st.n = 0; }
   const geri = st.geri > 0; if (geri) st.geri--;
   // Forvet dışındaki diskler topa yaklaşmaz (iki bot topu sandviçleyip döngüye sokmasın)
@@ -326,16 +335,17 @@ function botTakim(o, renk, slotlar) {
       const arkaD = q.y - G.ust < t.r + 40 * f;                                    // top kendi kale çizgimize / arka duvara yakın
       if (yanD || arkaD) {                                                         // duvara bastırmak yok: topu duvardan kurtaracak yöne vur
         const ic = q.x < G.cx ? 1 : -1;                                             // sahanın ortasına doğru yön
+        const vy2 = st.varyant === 1 ? 0.45 : 1;                                    // varyant 1: daha çok içeri doğru vur
         if (yanD && arkaD) { ax = G.cx; ay = q.y + 90 * f; }                        // köşe: sahanın içine doğru
         else if (arkaD) { ax = q.x + ic * 140 * f; ay = q.y + 55 * f; }             // arka duvar: yana + hafif ileri
-        else { ax = q.x + ic * 28 * f; ay = q.y + 200 * f; }                        // yan duvar: duvar boyunca ileri, hafif içe
+        else { ax = q.x + ic * (28 + (st.varyant === 1 ? 70 : 0)) * f; ay = q.y + 200 * f * vy2; }   // yan duvar: duvar boyunca ileri, hafif içe
       }
       let ux = ax - q.x, uy = ay - q.y; const um = Math.hypot(ux, uy) || 1; ux /= um; uy /= um;
       const rx = d.x - q.x, ry = dyv - q.y;
       const boyunca = rx * ux + ry * uy, dik = -rx * uy + ry * ux, yakin = Math.hypot(rx, ry);
       const hizali = boyunca < -minM * 0.4 && Math.abs(dik) < minM * 0.8 + 12;   // topun arkasında, vuruş çizgisinin üzerindeyiz
       st.bek = hizali ? st.bek + 1 : 0;
-      // VURUŞ ZAMANLAMASI: gelen top yaklaşınca (?8 tick) ya da duran top için kısa bir bekleyişten sonra sert vur; hemen atılma yok
+      // VURUŞ ZAMANLAMASI: gelen top yaklaşınca (?8 tick) ya da duran top için kısa bir bekleyişten sonra vur; hemen atılma yok
       let vur = hizali && yakin < minM + 90 * f && (hizTop > 2 ? kk <= 8 : st.bek >= 14);
       // Vuruş en fazla 8 adım sürer, sonra 30 adım geri çekilip yeniden hizalanır: top duvara sıkıştırılmaz
       if (vur) {
@@ -343,27 +353,27 @@ function botTakim(o, renk, slotlar) {
         const gec = o.tick - st.vBas;
         if (gec > 8) { if (gec < 38) vur = false; else st.vBas = o.tick; }
       } else if (st.vBas && o.tick - st.vBas > 60) st.vBas = 0;
-      if (vur) botGit(o, d, alt, q.x + ux * minM * 0.6, q.y + uy * minM * 0.6, hiz * 1.35);
+      if (vur) botGit(o, d, alt, q.x + ux * minM * 0.6, q.y + uy * minM * 0.6, hiz * BOT_VURUS);
       else if (boyunca < -minM * 0.4) botGit(o, d, alt, q.x - ux * (minM + 10), q.y - uy * (minM + 10), hiz);   // arkaya geç ve bekle
       else {                                                                      // topun önündeyiz: yandan dolan, kendi kaleye vurma
         const yan = dik >= 0 ? 1 : -1;
         botGit(o, d, alt, q.x - ux * (minM + 16) - uy * yan * (minM + 18), q.y - uy * (minM + 16) + ux * yan * (minM + 18), hiz);
       }
     } else if (i === bekleyen) {
-      if (tehditP) { const b = blok(1, hiz * 1.3); botGit(o, d, alt, b[0], b[1], b[2]); }   // tehlike: kaleyi kapat
-      else { const p = uzak(hazirX, hazirY); botGit(o, d, alt, p[0], p[1], hiz); }          // hazır bekleme noktası
+      if (tehditP) { const b = blok(1, hiz * BOT_SAVUNMA); botGit(o, d, alt, b[0], b[1], b[2]); }   // tehlike: kaleyi kapat
+      else { const p = uzak(hazirX, hazirY); botGit(o, d, alt, p[0], p[1], hiz); }                  // hazır bekleme noktası
     } else if (i === kaleci) {
       const ky = G.ust + 44 * f;
       let kx = G.cx + (bx - G.cx) * 0.45, h = hiz;
       const gelen = iz.find(p => p.y <= ky + 20 * f);                            // top kaleye geliyorsa yörüngeyi kes
-      if (tehditP) { kx = tehditP.x; h = hiz * 1.4; }
-      else if (gelen && (alt ? -t.vy : t.vy) < -0.8) { kx = gelen.x; h = hiz * 1.2; }
+      if (tehditP) { kx = tehditP.x; h = hiz * BOT_SAVUNMA; }
+      else if (gelen && (alt ? -t.vy : t.vy) < -0.8) { kx = gelen.x; h = hiz * 1.05; }
       kx = kisitla(kx, G.cx - 62 * f, G.cx + 62 * f);
       const kp = (tehditP || hizTop > 3) ? [kx, ky] : uzak(kx, ky);               // kaleci, tehlikede topun yolundan ASLA kaçmaz
       botGit(o, d, alt, kp[0], kp[1], h);
     } else {
       const yan = (destekSay++ % 2 ? 1 : -1);
-      if (tehditP) { const b = blok(-yan, hiz * 1.3); botGit(o, d, alt, b[0], b[1], b[2]); return; }
+      if (tehditP) { const b = blok(-yan, hiz * BOT_SAVUNMA); botGit(o, d, alt, b[0], b[1], b[2]); return; }
       const dy0 = G.mid - 78 * f, dx0 = G.cx + (bx - G.cx) * 0.7 + yan * 42 * f;
       const sp = uzak(kisitla(dx0, G.sol + r, G.sag - r), dy0); botGit(o, d, alt, sp[0], sp[1], hiz);
     }
@@ -667,4 +677,4 @@ setInterval(() => {
 }, 20000);
 
 ['SIGTERM', 'SIGINT'].forEach(s => process.on(s, () => process.exit(0)));
-server.listen(PORT, () => console.log('NOXBALL maç sunucusu v2.2 :' + PORT));
+server.listen(PORT, () => console.log('NOXBALL maç sunucusu v2.3 :' + PORT));
