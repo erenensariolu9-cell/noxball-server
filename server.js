@@ -3,7 +3,7 @@
    - SADECE maçı yönetir: fizik, skor, geri sayım, gol, bitiş. Hesap/kupa/eşleşme YOKTUR (hepsi Hugging Face'te).
    - Hugging Face oyuncuları eşleyince her oyuncuya İMZALI BİR BİLET verir (HMAC, MAC_SECRET ile).
    - Maç bitince sonuç, imzalı bir HTTP isteğiyle Hugging Face'e bildirilir.
-   v2.6: Takım modlarında saha DİKEYDE neredeyse 1v1 kadar (top yetişir), YATAYDA biraz geniş (2v2: x1.35, 3v3: x1.6). Kale yatay genişlemeye göre ayarlandı.
+   v2.6: HIZLI KAYDIRMADA TOPUN İÇİNDEN GEÇME HATASI düzeltildi (yol üzeri çarpışma). Bot yavaşlatıldı + ıskalıyor. Takım modlarında saha DİKEYDE neredeyse 1v1 kadar (top yetişir), YATAYDA biraz geniş (2v2: x1.35, 3v3: x1.75). Kale yatay genişlemeye göre ayarlandı.
          İstemcide yalnızca yatay, yumuşak kamera var. ZW / ZH / DK / KH değerleri oyun.html'deki TAKIM_FW / TAKIM_FH / TAKIM_DK / TAKIM_GK ile AYNI olmalıdır.
    v2.5: yarı saha kuralı 5 sn -> 8 sn.
    v2.4: bot biraz daha yavaş • takım arkadaşı insan topa yakınsa bot topa atlamaz.
@@ -43,11 +43,11 @@ const ODA_BEKLEME_MS = 80000;
 
 // Takım modları geometrisi. oyun.html'deki TAKIM_FW / TAKIM_FH / TAKIM_DK / TAKIM_GK ile AYNI olmalı.
 // Saha 320*ZW x 530*ZH dünya birimidir: DİKEY neredeyse 1v1 gibi (top yetişir), YATAY biraz geniş. İstemcide dikey kamera yoktur, yatay kamera yumuşaktır.
-//   2v2: saha 432x583, disk r=25.2 | 3v3: saha 512x610, disk r=26.4 | 1v1: saha 320x530, disk r=24.   Top yarıçapı = 14*DK.
-const ZW = { 1: 1, 2: 1.35, 3: 1.6 };       // genişlik katsayısı
-const ZH = { 1: 1, 2: 1.1, 3: 1.15 };       // yükseklik katsayısı (f: dikey ölçek; direk, santra, bot ofsetleri bununla ölçeklenir)
+//   2v2: saha 432x583, disk r=25.2 | 3v3: saha 560x636, disk r=26.4 | 1v1: saha 320x530, disk r=24.   Top yarıçapı = 14*DK.
+const ZW = { 1: 1, 2: 1.35, 3: 1.75 };       // genişlik katsayısı
+const ZH = { 1: 1, 2: 1.1, 3: 1.2 };       // yükseklik katsayısı (f: dikey ölçek; direk, santra, bot ofsetleri bununla ölçeklenir)
 const DK = { 1: 1, 2: 1.05, 3: 1.1 };       // disk / top katsayısı
-const KH = { 1: 70, 2: 96, 3: 108 };        // kale yarı genişliği (dünya birimi)
+const KH = { 1: 70, 2: 96, 3: 116 };        // kale yarı genişliği (dünya birimi)
 function geo(T) {
   const f = ZH[T], dk = DK[T], w = 320 * ZW[T], h = 530 * f, cx = 40 + w / 2;
   return { f, dk, dr: 24 * dk, br: 14 * dk, direk: DIREK_R * f, sol: 40, ust: 35, w, h, sag: 40 + w, alt: 35 + h, mid: 35 + h / 2, cx, kSol: cx - KH[T], kSag: cx + KH[T] };
@@ -157,28 +157,39 @@ function olay(o, s) { yayin(o, { k: 'a', t: zaman(o), s: s, w: o.sonVuran === 'k
 
 function carpismayiCoz(o, disk, renk) {
   const t = o.top, G = o.G;
-  const dx = t.x - disk.x, dy = t.y - disk.y, mesafe = Math.sqrt(dx * dx + dy * dy), minM = t.r + disk.r;
+  // Disk bir adımda uzun yol alabilir (hızlı kaydırma). Topun İÇİNDEN GEÇİP vuruşu kaçırmasın diye: diskin bu adımdaki yolu üzerinde
+  // topa en yakın nokta (cx,cy) çarpışma merkezi olarak kullanılır. (oyun.html'deki simDiskCarp ile aynı mantık)
+  const sx = disk.x - disk.ox0, sy = disk.y - disk.oy0, sl = sx * sx + sy * sy;
+  let cx = disk.x, cy = disk.y, yol = false;
+  if (sl > 1) { const u = kisitla(((t.x - disk.ox0) * sx + (t.y - disk.oy0) * sy) / sl, 0, 1); cx = disk.ox0 + sx * u; cy = disk.oy0 + sy * u; yol = u < 1; }
+  const dx = t.x - cx, dy = t.y - cy, mesafe = Math.sqrt(dx * dx + dy * dy), minM = t.r + disk.r;
   if (!(mesafe < minM)) return;
   const ileri = renk === 'mavi' ? -1 : 1;                       // diskin rakip kaleye doğru yönü (y ekseninde)
   let nx, ny;
-  if (mesafe > 0.0001) { nx = dx / mesafe; ny = dy / mesafe; } else { nx = 0; ny = ileri; }
-  const ic = minM - mesafe;
-  const px = t.x + nx * ic, py = t.y + ny * ic, kapi = t.x > G.kSol && t.x < G.kSag;
+  if (yol && mesafe < minM * 0.35) { const sm = Math.sqrt(sl); nx = sx / sm; ny = sy / sm; }   // disk topun tam üstünden geçti: top diskin gittiği yöne gider
+  else if (mesafe > 0.0001) { nx = dx / mesafe; ny = dy / mesafe; } else { nx = 0; ny = ileri; }
+  const px = cx + nx * minM, py = cy + ny * minM, kapi = t.x > G.kSol && t.x < G.kSag;
   // Top duvara/köşeye sıkışıyorsa (disk topu duvara doğru itiyorsa) normali duvar boyunca çevir: "vurdum ama top gitmedi" hatası
   const bx = (px - t.r < G.sol && nx < 0) || (px + t.r > G.sag && nx > 0);
   const by = !kapi && ((py - t.r < G.ust && ny < 0) || (py + t.r > G.alt && ny > 0));
   if (bx && by) {                                               // köşe: sahanın içine doğru
     nx = G.cx >= t.x ? 1 : -1; ny = G.mid >= t.y ? 1 : -1; const m = Math.hypot(nx, ny); nx /= m; ny /= m;
-    t.x = kisitla(disk.x + nx * minM, G.sol + t.r, G.sag - t.r); t.y = kisitla(disk.y + ny * minM, G.ust + t.r, G.alt - t.r);
+    t.x = kisitla(cx + nx * minM, G.sol + t.r, G.sag - t.r); t.y = kisitla(cy + ny * minM, G.ust + t.r, G.alt - t.r);
   } else if (bx) {                                              // yan duvar: topu duvar boyunca (rakip kaleye doğru) kaydır
     ny = Math.abs(ny) < 0.15 ? ileri : (ny >= 0 ? 1 : -1); nx = 0;
-    t.y = disk.y + ny * Math.sqrt(Math.max(1, minM * minM - dx * dx));
+    t.y = cy + ny * Math.sqrt(Math.max(1, minM * minM - dx * dx));
     t.x = kisitla(t.x, G.sol + t.r, G.sag - t.r);
   } else if (by) {                                              // üst/alt duvar (kale ağzı dışında)
     nx = Math.abs(nx) < 0.15 ? (G.cx >= t.x ? 1 : -1) : (nx >= 0 ? 1 : -1); ny = 0;
-    t.x = disk.x + nx * Math.sqrt(Math.max(1, minM * minM - dy * dy));
+    t.x = cx + nx * Math.sqrt(Math.max(1, minM * minM - dy * dy));
     t.y = kisitla(t.y, G.ust + t.r, G.alt - t.r);
-  } else { t.x = px; t.y = py; }
+  } else {
+    t.x = kisitla(px, G.sol + t.r, G.sag - t.r); t.y = py;
+    if (yol) {                                                  // top diskin son konumunun da içinde kalmasın
+      const ex = t.x - disk.x, ey = t.y - disk.y, em = Math.sqrt(ex * ex + ey * ey);
+      if (em < minM && em > 0.001) { t.x = kisitla(disk.x + ex / em * minM, G.sol + t.r, G.sag - t.r); t.y = disk.y + ey / em * minM; }
+    }
+  }
   const vg = Math.sqrt(disk.vx * disk.vx + disk.vy * disk.vy);
   t.vx = nx * (vg * 0.95 + 4.2) + disk.vx * 0.35;
   t.vy = ny * (vg * 0.95 + 4.2) + disk.vy * 0.35;
@@ -234,9 +245,9 @@ function santraSifirla(o) {
    Her tick: topun yörüngesi tahmin edilir -> en erken yetişen disk "forvet" olur, topun ARKASINA geçip rakip kaleye doğru vurur;
    en geride kalan "kaleci" olur (top kaleye gidiyorsa yörüngeyi keser), kalanlar "destek" olur (orta saha).
    Hız insana yakın tutulur; duvar sıkışması her yerde (orta çizgi dahil) kırılır. */
-const BOT_HIZ = 6.0;                       // diskin tick başına gerçek hızı (1v1 ölçeği); büyük sahada sqrt(f) ile büyür
-const BOT_VURUS = 1.2;                     // vuruş anı hız çarpanı
-const BOT_SAVUNMA = 1.15;                  // tehdit anı savunma hız çarpanı
+const BOT_HIZ = 4.3;                       // diskin tick başına gerçek hızı (1v1 ölçeği); büyük sahada sqrt(f) ile büyür
+const BOT_VURUS = 1.0;                     // vuruş anı hız çarpanı
+const BOT_SAVUNMA = 1.0;                  // tehdit anı savunma hız çarpanı
 const SIKISMA_ADIM = 75;                   // top duvarda ~1.2 sn kıpırdamazsa geri çekil
 function topIz(o, n) {                     // topun n tick sonrasını tahmin et (duvar sekmeli, disksiz)
   const t = o.top, G = o.G, r = t.r, out = [];
@@ -266,12 +277,12 @@ function botTakim(o, renk, slotlar, insanlar) {
   const D = slotlar.map(s => o.dk[renk][s]);
   const O = o.dk[renk === 'mavi' ? 'kirmizi' : 'mavi'].map(d => ({ x: d.x, y: V(d.y) }));     // rakip diskler (bot bakışı)
   const r = D[0].r, minM = t.r + r, yarim = G.mid + minM * 0.6;   // orta çizgideki (santra) topa da yetişilebilir
-  const iz = topIz(o, 45).map(p => ({ x: p.x, y: V(p.y) }));
+  const iz = topIz(o, 32).map(p => ({ x: p.x, y: V(p.y) }));
   const bx = t.x, by = V(t.y), hizTop = Math.hypot(t.vx, t.vy);
 
   // Döngü kırıcı: top duvar/köşede (HER YERDE, orta çizgi dahil) ~1.2 sn aynı yerde kalıyorsa geri çekil, açıyı değiştir.
   // Geri çekilme süresi rastgele: iki bot aynı anda dönüp topu yine sıkıştırmasın.
-  const st = o.bs[renk] || (o.bs[renk] = { sx: 0, sy: 0, n: 0, geri: 0, varyant: 0, bek: 0, vBas: 0 });
+  const st = o.bs[renk] || (o.bs[renk] = { sx: 0, sy: 0, n: 0, geri: 0, varyant: 0, bek: 0, vBas: 0, hata: 0 });
   const duvarYakin = (px, py) => px - G.sol < t.r + 36 * f || G.sag - px < t.r + 36 * f || py - G.ust < t.r + 30 * f;
   if (duvarYakin(bx, by) && Math.hypot(bx - st.sx, by - st.sy) < 60 * f) { if (++st.n > SIKISMA_ADIM) { st.n = 0; st.geri = 40 + ((Math.random() * 45) | 0); st.varyant = (st.varyant + 1) % 3; } }
   else { st.sx = bx; st.sy = by; st.n = 0; }
@@ -290,7 +301,7 @@ function botTakim(o, renk, slotlar, insanlar) {
       cl -= Math.abs(ox) * 0.12 * f;                                   // eşitlikte ortaya yakın (daha güvenli) olanı tercih et
       if (cl > bc) { bc = cl; en = ax; }
     }
-    return en + Math.sin(o.tick * 0.013 + o.botTohum) * 5 * f;       // çok küçük insanvari sapma
+    return en + Math.sin(o.tick * 0.013 + o.botTohum) * 30 * f + st.hata;   // insanvari sapma + ara sıra tam ıska
   };
 
   // Her disk için topa YETİŞEBİLECEĞİ ilk nokta (yalnızca kendi yarı sahamızda); top karşı yarıdaysa kimse topa gitmez
@@ -299,7 +310,7 @@ function botTakim(o, renk, slotlar, insanlar) {
     for (let k = 0; k < iz.length; k++) {
       const q = iz[k];
       if (q.y > yarim) continue;
-      if (Math.hypot(q.x - d.x, q.y - dy) <= hiz * (k + 6) + minM * 0.5) return { k: k + 1, q };
+      if (Math.hypot(q.x - d.x, q.y - dy) <= hiz * (k + 16) + minM * 0.5) return { k: k + 1, q };
     }
     return { k: Infinity, q: null };
   });
@@ -348,10 +359,10 @@ function botTakim(o, renk, slotlar, insanlar) {
       const hizali = boyunca < -minM * 0.4 && Math.abs(dik) < minM * 0.8 + 12;   // topun arkasında, vuruş çizgisinin üzerindeyiz
       st.bek = hizali ? st.bek + 1 : 0;
       // VURUŞ ZAMANLAMASI: gelen top yaklaşınca (<=8 tick) ya da duran top için kısa bir bekleyişten sonra vur; hemen atılma yok
-      let vur = hizali && yakin < minM + 90 * f && (hizTop > 2 ? kk <= 8 : st.bek >= 14);
+      let vur = hizali && yakin < minM + 90 * f && (hizTop > 2 ? kk <= 6 : st.bek >= 26);
       // Vuruş en fazla 8 adım sürer, sonra 30 adım geri çekilip yeniden hizalanır: top duvara sıkıştırılmaz
       if (vur) {
-        if (!st.vBas) st.vBas = o.tick;
+        if (!st.vBas) { st.vBas = o.tick; st.hata = Math.random() < 0.4 ? (Math.random() - 0.5) * 2 * 70 * f : 0; }
         const gec = o.tick - st.vBas;
         if (gec > 8) { if (gec < 38) vur = false; else st.vBas = o.tick; }
       } else if (st.vBas && o.tick - st.vBas > 60) st.vBas = 0;
@@ -369,7 +380,7 @@ function botTakim(o, renk, slotlar, insanlar) {
       let kx = G.cx + (bx - G.cx) * 0.45, h = hiz;
       const gelen = iz.find(p => p.y <= ky + 20 * f);                            // top kaleye geliyorsa yörüngeyi kes
       if (tehditP) { kx = tehditP.x; h = hiz * BOT_SAVUNMA; }
-      else if (gelen && (alt ? -t.vy : t.vy) < -0.8) { kx = gelen.x; h = hiz * 1.05; }
+      else if (gelen && (alt ? -t.vy : t.vy) < -0.8) { kx = gelen.x; h = hiz; }
       kx = kisitla(kx, G.kSol + 8 * f, G.kSag - 8 * f);
       const kp = (tehditP || hizTop > 3) ? [kx, ky] : uzak(kx, ky);               // kaleci, tehlikede topun yolundan ASLA kaçmaz
       botGit(o, d, alt, kp[0], kp[1], h);
