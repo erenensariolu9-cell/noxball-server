@@ -1,8 +1,9 @@
 /* =====================================================================
-   NOXBALL MAÇ SUNUCUSU  (Render)   v2.3
+   NOXBALL MAÇ SUNUCUSU  (Render)   v2.4
    - SADECE maçı yönetir: fizik, skor, geri sayım, gol, bitiş. Hesap/kupa/eşleşme YOKTUR (hepsi Hugging Face'te).
    - Hugging Face oyuncuları eşleyince her oyuncuya İMZALI BİR BİLET verir (HMAC, MAC_SECRET ile).
    - Maç bitince sonuç, imzalı bir HTTP isteğiyle Hugging Face'e bildirilir.
+   v2.4: bot biraz daha yavaş (6.0) • takım modlarında saha büyütüldü (ZOOM/DK) ve kale genişletildi (GK) • takım arkadaşı insan topa yakınsa bot topa atlamaz.
    v2.3:
      - BOT YAVAŞLATILDI: hareket hızı ~%40 düşürüldü, vuruş / savunma hız çarpanları da kısıldı (insana yakın tempo).
      - BOT DUVAR SIKIŞMASI: top yan/arka duvarda (orta çizgi dahil, her iki yarıda) ~1.2 sn kıpırdamazsa botlar geri çekilir.
@@ -49,11 +50,12 @@ const ODA_BEKLEME_MS = 80000;
 
 // Saha büyütme (ZOOM) ve disk/top büyütme (DK). oyun.html'deki TAKIM_ZOOM / TAKIM_DK ile AYNI olmalı.
 // Ekranda disk boyu = 24*DK/ZOOM sabit kalır (2v2: 22.2px, 3v3: 21.7px): saha büyür, oyuncu/top ekran boyutu değişmez. Top = 14*DK.
-const ZOOM = { 1: 1, 2: 1.6, 3: 2.0 };
-const DK = { 1: 1, 2: 1.48, 3: 1.81 };
+const ZOOM = { 1: 1, 2: 1.75, 3: 2.2 };
+const DK = { 1: 1, 2: 1.62, 3: 1.99 };     // ekran boyutu 24*DK/ZOOM sabit kalır (≈22px)
+const GK = { 1: 70, 2: 88, 3: 92 };         // kale yarı genişliği (f ile çarpılır). Takım modlarında kale genişletildi: gol atmak kolaylaştı
 function geo(T) {
   const f = ZOOM[T], dk = DK[T], w = 320 * f, h = 530 * f, cx = 40 + w / 2;
-  return { f, dk, dr: 24 * dk, br: 14 * dk, direk: DIREK_R * f, sol: 40, ust: 35, w, h, sag: 40 + w, alt: 35 + h, mid: 35 + h / 2, cx, kSol: cx - 70 * f, kSag: cx + 70 * f };
+  return { f, dk, dr: 24 * dk, br: 14 * dk, direk: DIREK_R * f, sol: 40, ust: 35, w, h, sag: 40 + w, alt: 35 + h, mid: 35 + h / 2, cx, kSol: cx - GK[T] * f, kSag: cx + GK[T] * f };
 }
 const GEO = { 1: geo(1), 2: geo(2), 3: geo(3) };
 const R6 = ['a', 'b', 'c', 'd', 'e', 'f'];
@@ -237,7 +239,7 @@ function santraSifirla(o) {
    Her tick: topun yörüngesi tahmin edilir -> en erken yetişen disk "forvet" olur, topun ARKASINA geçip rakip kaleye doğru vurur;
    en geride kalan "kaleci" olur (top kaleye gidiyorsa yörüngeyi keser), kalanlar "destek" olur (orta saha).
    v2.3: hız düşürüldü (insana yakın tempo) ve duvar sıkışması her yerde (orta çizgi dahil) kırılır. */
-const BOT_HIZ = 6.8;                       // diskin tick başına gerçek hızı (1v1 ölçeği); büyük sahada sqrt(f) ile büyür  (v2.2: 11.5)
+const BOT_HIZ = 6.0;                       // diskin tick başına gerçek hızı (1v1 ölçeği); büyük sahada sqrt(f) ile büyür  (v2.2: 11.5, v2.3: 6.8)
 const BOT_VURUS = 1.2;                     // vuruş anı hız çarpanı  (v2.2: 1.35)
 const BOT_SAVUNMA = 1.15;                  // tehdit anı savunma hız çarpanı (v2.2: 1.2-1.4)
 const SIKISMA_ADIM = 75;                   // top duvarda ~1.2 sn kıpırdamazsa geri çekil
@@ -261,11 +263,11 @@ function botGit(o, d, alt, tx, ty, hiz) {  // (tx,ty) bot bakışında; diskin g
   d.hedefX = kisitla(d.x + dx * k, G.sol + d.r, G.sag - d.r);
   d.hedefY = alt ? kisitla(d.y + dy * k, G.mid + d.r, G.alt - d.r) : kisitla(d.y + dy * k, G.ust + d.r, G.mid - d.r);
 }
-function botTakim(o, renk, slotlar) {
+function botTakim(o, renk, slotlar, insanlar) {
   if (!slotlar.length) return;
   const G = o.G, f = G.f, t = o.top, alt = renk === 'mavi', toplam = G.ust + G.alt;
   const V = y => alt ? toplam - y : y;
-  const hiz = BOT_HIZ * Math.sqrt(f);
+  const hiz = BOT_HIZ * Math.sqrt(f), gOr = (G.kSag - G.cx) / (70 * f);   // kale genişliği oranı (nişan noktaları buna göre açılır)
   const D = slotlar.map(s => o.dk[renk][s]);
   const O = o.dk[renk === 'mavi' ? 'kirmizi' : 'mavi'].map(d => ({ x: d.x, y: V(d.y) }));     // rakip diskler (bot bakışı)
   const r = D[0].r, minM = t.r + r, yarim = G.mid + minM * 0.6;   // orta çizgideki (santra) topa da yetişilebilir
@@ -287,7 +289,7 @@ function botTakim(o, renk, slotlar) {
   const nisan = q => {
     let en = G.cx, bc = -1;
     for (const ox of [-48, -26, 0, 26, 48]) {
-      const ax = G.cx + ox * f, sx = ax - q.x, sy = aimY - q.y, L2 = sx * sx + sy * sy || 1;
+      const ax = G.cx + ox * f * gOr, sx = ax - q.x, sy = aimY - q.y, L2 = sx * sx + sy * sy || 1;
       let cl = 1e9;
       for (const od of O) { const u = kisitla(((od.x - q.x) * sx + (od.y - q.y) * sy) / L2, 0, 1); cl = Math.min(cl, Math.hypot(od.x - (q.x + sx * u), od.y - (q.y + sy * u))); }
       cl -= Math.abs(ox) * 0.12 * f;                                   // eşitlikte ortaya yakın (daha güvenli) olanı tercih et
@@ -309,6 +311,11 @@ function botTakim(o, renk, slotlar) {
   let atak = -1, best = Infinity;
   bilgi.forEach((b, i) => { if (b.k < best) { best = b.k; atak = i; } });
   if (D.length === 1 && best > 30) atak = -1;
+  // TAKIM ARKADAŞI İNSAN topa yakınsa (veya benden önce yetişecekse) bot topa ATLAMAZ: geri çekilir, destek/kaleci olur
+  if (atak >= 0 && insanlar && insanlar.length) {
+    const ik = Math.min(...insanlar.map(h => Math.max(0, Math.hypot(h.x - bx, V(h.y) - by) - minM) / hiz));
+    if (ik <= best + 18) atak = -1;
+  }
   // top henüz bizim yarıda değilse en yakın disk "hazır" bekler (hemen saldırmaz); tek disk varsa o kaleci olur
   let bekleyen = -1;
   if (atak < 0 && D.length > 1) { let bd = 1e9; D.forEach((d, i) => { const m = Math.hypot(d.x - bx, V(d.y) - by); if (m < bd) { bd = m; bekleyen = i; } }); }
@@ -316,7 +323,7 @@ function botTakim(o, renk, slotlar) {
   D.forEach((d, i) => { if (i === atak || i === bekleyen) return; const y = V(d.y); if (kaleci < 0 || y < kY) { kaleci = i; kY = y; } });
   if (kaleci < 0 && atak < 0 && bekleyen < 0) kaleci = 0;
   // KALE TEHDİDİ: top yörüngesi (duvar sekmeleriyle) kale ağzından içeri giriyorsa tüm savunma o noktaya kapanır
-  const tehditP = iz.find(p => p.y <= G.ust + t.r + 12 * f && p.x > G.cx - 70 * f - t.r && p.x < G.cx + 70 * f + t.r) || null;
+  const tehditP = iz.find(p => p.y <= G.ust + t.r + 12 * f && p.x > G.kSol - t.r && p.x < G.kSag + t.r) || null;
   const blok = (yon, h) => { const ky = G.ust + 44 * f; return [kisitla(tehditP.x + yon * (r * 2 + 4), G.sol + r, G.sag - r), ky, h]; };
   const giris = iz.find(p => p.y <= yarim), hx = giris ? giris.x : bx;
   const hazirX = kisitla(G.cx + (hx - G.cx) * 0.6, G.sol + r, G.sag - r), hazirY = G.mid - 105 * f;
@@ -368,7 +375,7 @@ function botTakim(o, renk, slotlar) {
       const gelen = iz.find(p => p.y <= ky + 20 * f);                            // top kaleye geliyorsa yörüngeyi kes
       if (tehditP) { kx = tehditP.x; h = hiz * BOT_SAVUNMA; }
       else if (gelen && (alt ? -t.vy : t.vy) < -0.8) { kx = gelen.x; h = hiz * 1.05; }
-      kx = kisitla(kx, G.cx - 62 * f, G.cx + 62 * f);
+      kx = kisitla(kx, G.kSol + 8 * f, G.kSag - 8 * f);
       const kp = (tehditP || hizTop > 3) ? [kx, ky] : uzak(kx, ky);               // kaleci, tehlikede topun yolundan ASLA kaçmaz
       botGit(o, d, alt, kp[0], kp[1], h);
     } else {
@@ -380,8 +387,8 @@ function botTakim(o, renk, slotlar) {
   });
 }
 function botAdim(o) {
-  botTakim(o, o.botRenk, Array.from({ length: o.T }, (_, i) => i));                  // rakip takımın tamamı bot
-  if (o.insan < o.T) botTakim(o, o.botRenk === 'mavi' ? 'kirmizi' : 'mavi', Array.from({ length: o.T - o.insan }, (_, i) => o.insan + i));   // insan takımında boş kalan yerler
+  botTakim(o, o.botRenk, Array.from({ length: o.T }, (_, i) => i), null);                  // rakip takımın tamamı bot
+  if (o.insan < o.T) { const ir = o.botRenk === 'mavi' ? 'kirmizi' : 'mavi'; botTakim(o, ir, Array.from({ length: o.T - o.insan }, (_, i) => o.insan + i), Array.from({ length: o.insan }, (_, i) => o.dk[ir][i])); }   // insan takımında boş kalan yerler
 }
 
 // 5 SANİYE KURALI: top bir takımın yarı sahasında 5 sn'den fazla kalırsa rakibe +1 gol (istemci 3. saniyede o takımı uyarır).
@@ -677,4 +684,4 @@ setInterval(() => {
 }, 20000);
 
 ['SIGTERM', 'SIGINT'].forEach(s => process.on(s, () => process.exit(0)));
-server.listen(PORT, () => console.log('NOXBALL maç sunucusu v2.3 :' + PORT));
+server.listen(PORT, () => console.log('NOXBALL maç sunucusu v2.4 :' + PORT));
