@@ -3,7 +3,7 @@
    - SADECE maçı yönetir: fizik, skor, geri sayım, gol, bitiş. Hesap/kupa/eşleşme YOKTUR (hepsi Hugging Face'te).
    - Hugging Face oyuncuları eşleyince her oyuncuya İMZALI BİR BİLET verir (HMAC, MAC_SECRET ile).
    - Maç bitince sonuç, imzalı bir HTTP isteğiyle Hugging Face'e bildirilir.
-   v2.6: HIZLI KAYDIRMADA TOPUN İÇİNDEN GEÇME HATASI düzeltildi (yol üzeri çarpışma). Bot yavaşlatıldı + ıskalıyor. Takım modlarında saha DİKEYDE neredeyse 1v1 kadar (top yetişir), YATAYDA biraz geniş (2v2: x1.35, 3v3: x1.75). Kale yatay genişlemeye göre ayarlandı.
+   v2.6: HIZLI KAYDIRMADA TOPUN İÇİNDEN GEÇME HATASI düzeltildi (yol üzeri çarpışma). Bot ZEKASI düşürüldü (hız aynı): topu gecikmeli görür, hızı yanlış tahmin eder, ara sıra dalgınlaşır, nişanı bozuk, kaleci kayık durur. Takım modlarında saha DİKEYDE neredeyse 1v1 kadar (top yetişir), YATAYDA biraz geniş (2v2: x1.35, 3v3: x1.75). Kale yatay genişlemeye göre ayarlandı.
          İstemcide yalnızca yatay, yumuşak kamera var. ZW / ZH / DK / KH değerleri oyun.html'deki TAKIM_FW / TAKIM_FH / TAKIM_DK / TAKIM_GK ile AYNI olmalıdır.
    v2.5: yarı saha kuralı 5 sn -> 8 sn.
    v2.4: bot biraz daha yavaş • takım arkadaşı insan topa yakınsa bot topa atlamaz.
@@ -237,7 +237,7 @@ function santraSifirla(o) {
     const p = baslangic(G, o.T, renk, s);
     Object.assign(d, { x: p.x, y: p.y, hedefX: p.x, hedefY: p.y, vx: 0, vy: 0, ox0: p.x, oy0: p.y });
   });
-  o.sonVuran = 'mavi'; o.bs = {};
+  o.sonVuran = 'mavi'; o.bs = {}; o.bg = []; o.gorTop = null;
 }
 
 /* ---------------- BOT v3 ----------------
@@ -245,13 +245,16 @@ function santraSifirla(o) {
    Her tick: topun yörüngesi tahmin edilir -> en erken yetişen disk "forvet" olur, topun ARKASINA geçip rakip kaleye doğru vurur;
    en geride kalan "kaleci" olur (top kaleye gidiyorsa yörüngeyi keser), kalanlar "destek" olur (orta saha).
    Hız insana yakın tutulur; duvar sıkışması her yerde (orta çizgi dahil) kırılır. */
-const BOT_HIZ = 4.3;                       // diskin tick başına gerçek hızı (1v1 ölçeği); büyük sahada sqrt(f) ile büyür
-const BOT_VURUS = 1.0;                     // vuruş anı hız çarpanı
-const BOT_SAVUNMA = 1.0;                  // tehdit anı savunma hız çarpanı
+const BOT_HIZ = 6.0;                       // diskin tick başına gerçek hızı (1v1 ölçeği); büyük sahada sqrt(f) ile büyür
+const BOT_VURUS = 1.2;                     // vuruş anı hız çarpanı
+const BOT_SAVUNMA = 1.15;                  // tehdit anı savunma hız çarpanı
+const BOT_GECIKME = 12;                    // bot topu bu kadar adım (~0.2 sn) GECİKMİŞ görür: yön değişimlerini geç fark eder
+const BOT_DALGIN_P = 0.003;                // her adımda dalgınlığa düşme ihtimali (~5 sn'de bir); dalgınken bot yeni karar vermez
+const BOT_AKILLI_NISAN = 0.5;              // vuruşta rakibin boşluğunu arayarak nişan alma ihtimali (diğer vuruşlar kale ortasına)
 const SIKISMA_ADIM = 75;                   // top duvarda ~1.2 sn kıpırdamazsa geri çekil
-function topIz(o, n) {                     // topun n tick sonrasını tahmin et (duvar sekmeli, disksiz)
-  const t = o.top, G = o.G, r = t.r, out = [];
-  let x = t.x, y = t.y, vx = t.vx, vy = t.vy;
+function topIz(o, n, bak) {                // topun n tick sonrasını tahmin et (duvar sekmeli, disksiz); bak: bakılan (gecikmeli/yanlış) top durumu
+  const t = o.top, G = o.G, r = t.r, out = [], s0 = bak || t;
+  let x = s0.x, y = s0.y, vx = s0.vx, vy = s0.vy;
   for (let i = 0; i < n; i++) {
     x += vx; y += vy; vx *= t.surtunme; vy *= t.surtunme;
     if (x - r < G.sol) { x = G.sol + r; vx = -vx * SEKME; } else if (x + r > G.sag) { x = G.sag - r; vx = -vx * SEKME; }
@@ -277,12 +280,17 @@ function botTakim(o, renk, slotlar, insanlar) {
   const D = slotlar.map(s => o.dk[renk][s]);
   const O = o.dk[renk === 'mavi' ? 'kirmizi' : 'mavi'].map(d => ({ x: d.x, y: V(d.y) }));     // rakip diskler (bot bakışı)
   const r = D[0].r, minM = t.r + r, yarim = G.mid + minM * 0.6;   // orta çizgideki (santra) topa da yetişilebilir
-  const iz = topIz(o, 32).map(p => ({ x: p.x, y: V(p.y) }));
-  const bx = t.x, by = V(t.y), hizTop = Math.hypot(t.vx, t.vy);
+  const g = o.gorTop || { x: t.x, y: t.y, vx: t.vx, vy: t.vy };           // bot topu GECİKMİŞ görür (BOT_GECIKME)
+  const bx = g.x, by = V(g.y), hizTop = Math.hypot(g.vx, g.vy);
 
   // Döngü kırıcı: top duvar/köşede (HER YERDE, orta çizgi dahil) ~1.2 sn aynı yerde kalıyorsa geri çekil, açıyı değiştir.
   // Geri çekilme süresi rastgele: iki bot aynı anda dönüp topu yine sıkıştırmasın.
-  const st = o.bs[renk] || (o.bs[renk] = { sx: 0, sy: 0, n: 0, geri: 0, varyant: 0, bek: 0, vBas: 0, hata: 0 });
+  const st = o.bs[renk] || (o.bs[renk] = { sx: 0, sy: 0, n: 0, geri: 0, varyant: 0, bek: 0, vBas: 0, hata: 0, alg: 1, dalgin: 0, kh: 0, akilli: true });
+  if (o.tick % 90 === 0) st.alg = 0.8 + Math.random() * 0.4;                   // topun hızını %20'ye kadar yanlış tahmin eder
+  if (o.tick % 120 === 0) st.kh = (Math.random() - 0.5) * 50 * f;              // kaleci duruşu zaman zaman kayar
+  if (st.dalgin > 0) { st.dalgin--; return; }                                  // DALGINLIK: yeni karar yok, diskler eski hedefe gidip durur
+  if (Math.random() < BOT_DALGIN_P) { st.dalgin = 20 + ((Math.random() * 25) | 0); return; }
+  const iz = topIz(o, 32, { x: g.x, y: g.y, vx: g.vx * st.alg, vy: g.vy * st.alg }).map(p => ({ x: p.x, y: V(p.y) }));
   const duvarYakin = (px, py) => px - G.sol < t.r + 36 * f || G.sag - px < t.r + 36 * f || py - G.ust < t.r + 30 * f;
   if (duvarYakin(bx, by) && Math.hypot(bx - st.sx, by - st.sy) < 60 * f) { if (++st.n > SIKISMA_ADIM) { st.n = 0; st.geri = 40 + ((Math.random() * 45) | 0); st.varyant = (st.varyant + 1) % 3; } }
   else { st.sx = bx; st.sy = by; st.n = 0; }
@@ -293,6 +301,7 @@ function botTakim(o, renk, slotlar, insanlar) {
   // NİŞAN: rakip diskler tarafından en az engellenen kale noktasını seç (vuruş çizgisinin rakip disklere uzaklığı en büyük olan)
   const aimY = G.alt + 30;
   const nisan = q => {
+    if (st.akilli === false) return G.cx + Math.sin(o.tick * 0.013 + o.botTohum) * 30 * f + st.hata;   // düşünmeden kale ortasına
     let en = G.cx, bc = -1;
     for (const ox of [-48, -26, 0, 26, 48]) {
       const ax = G.cx + ox * f * gOr, sx = ax - q.x, sy = aimY - q.y, L2 = sx * sx + sy * sy || 1;
@@ -310,7 +319,7 @@ function botTakim(o, renk, slotlar, insanlar) {
     for (let k = 0; k < iz.length; k++) {
       const q = iz[k];
       if (q.y > yarim) continue;
-      if (Math.hypot(q.x - d.x, q.y - dy) <= hiz * (k + 16) + minM * 0.5) return { k: k + 1, q };
+      if (Math.hypot(q.x - d.x, q.y - dy) <= hiz * (k + 10) + minM * 0.5) return { k: k + 1, q };
     }
     return { k: Infinity, q: null };
   });
@@ -362,7 +371,7 @@ function botTakim(o, renk, slotlar, insanlar) {
       let vur = hizali && yakin < minM + 90 * f && (hizTop > 2 ? kk <= 6 : st.bek >= 26);
       // Vuruş en fazla 8 adım sürer, sonra 30 adım geri çekilip yeniden hizalanır: top duvara sıkıştırılmaz
       if (vur) {
-        if (!st.vBas) { st.vBas = o.tick; st.hata = Math.random() < 0.4 ? (Math.random() - 0.5) * 2 * 70 * f : 0; }
+        if (!st.vBas) { st.vBas = o.tick; st.hata = Math.random() < 0.4 ? (Math.random() - 0.5) * 2 * 70 * f : 0; st.akilli = Math.random() < BOT_AKILLI_NISAN; }
         const gec = o.tick - st.vBas;
         if (gec > 8) { if (gec < 38) vur = false; else st.vBas = o.tick; }
       } else if (st.vBas && o.tick - st.vBas > 60) st.vBas = 0;
@@ -377,10 +386,10 @@ function botTakim(o, renk, slotlar, insanlar) {
       else { const p = uzak(hazirX, hazirY); botGit(o, d, alt, p[0], p[1], hiz); }                  // hazır bekleme noktası
     } else if (i === kaleci) {
       const ky = G.ust + 44 * f;
-      let kx = G.cx + (bx - G.cx) * 0.45, h = hiz;
+      let kx = G.cx + (bx - G.cx) * 0.45 + st.kh, h = hiz;
       const gelen = iz.find(p => p.y <= ky + 20 * f);                            // top kaleye geliyorsa yörüngeyi kes
-      if (tehditP) { kx = tehditP.x; h = hiz * BOT_SAVUNMA; }
-      else if (gelen && (alt ? -t.vy : t.vy) < -0.8) { kx = gelen.x; h = hiz; }
+      if (tehditP) { kx = tehditP.x + st.kh * 0.6; h = hiz * BOT_SAVUNMA; }
+      else if (gelen && (alt ? -g.vy : g.vy) < -0.8) { kx = gelen.x; h = hiz * 1.05; }
       kx = kisitla(kx, G.kSol + 8 * f, G.kSag - 8 * f);
       const kp = (tehditP || hizTop > 3) ? [kx, ky] : uzak(kx, ky);               // kaleci, tehlikede topun yolundan ASLA kaçmaz
       botGit(o, d, alt, kp[0], kp[1], h);
@@ -393,6 +402,9 @@ function botTakim(o, renk, slotlar, insanlar) {
   });
 }
 function botAdim(o) {
+  const tp = o.top, bg = o.bg || (o.bg = []);                                              // topun son BOT_GECIKME adım önceki durumu botun gördüğü top
+  bg.push({ x: tp.x, y: tp.y, vx: tp.vx, vy: tp.vy }); if (bg.length > BOT_GECIKME + 2) bg.shift();
+  o.gorTop = bg[Math.max(0, bg.length - 1 - BOT_GECIKME)];
   botTakim(o, o.botRenk, Array.from({ length: o.T }, (_, i) => i), null);                  // rakip takımın tamamı bot
   if (o.insan < o.T) { const ir = o.botRenk === 'mavi' ? 'kirmizi' : 'mavi'; botTakim(o, ir, Array.from({ length: o.T - o.insan }, (_, i) => o.insan + i), Array.from({ length: o.insan }, (_, i) => o.dk[ir][i])); }   // insan takımında boş kalan yerler
 }
