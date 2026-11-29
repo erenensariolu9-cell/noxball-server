@@ -3,9 +3,8 @@
    - SADECE maçı yönetir: fizik, skor, geri sayım, gol, bitiş. Hesap/kupa/eşleşme YOKTUR (hepsi Hugging Face'te).
    - Hugging Face oyuncuları eşleyince her oyuncuya İMZALI BİR BİLET verir (HMAC, MAC_SECRET ile).
    - Maç bitince sonuç, imzalı bir HTTP isteğiyle Hugging Face'e bildirilir.
-   v2.6: KAMERA SÜRÜMÜ. Takım modlarında saha gerçekten büyütüldü (ZOOM 2v2: 1.9, 3v3: 2.4), diskler/top saha oranında küçültüldü (DK 1.25 / 1.45).
-         İstemci artık sahayı ekrana sığdırmaz; kamera topu ve oyuncuyu takip eder. Kale genişliği (GK) saha büyüklüğüne göre ayarlandı.
-         ZOOM / DK / GK değerleri oyun.html'deki TAKIM_ZOOM / TAKIM_DK / TAKIM_GK ile AYNI olmalıdır.
+   v2.6: Takım modlarında saha DİKEYDE neredeyse 1v1 kadar (top yetişir), YATAYDA biraz geniş (2v2: x1.35, 3v3: x1.6). Kale yatay genişlemeye göre ayarlandı.
+         İstemcide yalnızca yatay, yumuşak kamera var. ZW / ZH / DK / KH değerleri oyun.html'deki TAKIM_FW / TAKIM_FH / TAKIM_DK / TAKIM_GK ile AYNI olmalıdır.
    v2.5: yarı saha kuralı 5 sn -> 8 sn.
    v2.4: bot biraz daha yavaş • takım arkadaşı insan topa yakınsa bot topa atlamaz.
    v2.3: bot yavaşlatıldı • bot duvar sıkışması kırıcı (rastgele geri çekilme).
@@ -42,15 +41,16 @@ const KOPMA_TOLERANS = 6000;
 const SUSKUNLUK_MS = 7000;
 const ODA_BEKLEME_MS = 80000;
 
-// Saha büyütme (ZOOM), disk/top büyütme (DK) ve kale yarı genişliği (GK). oyun.html'deki TAKIM_ZOOM / TAKIM_DK / TAKIM_GK ile AYNI olmalı.
-// Saha 320f x 530f dünya birimidir. İstemci kamerayla gezer; diskin ekran boyu ~22px sabit kalır (24*DK*kamera ölçeği).
-// 2v2: saha 608x1007, disk r=30  |  3v3: saha 768x1272, disk r=34.8  |  1v1: saha 320x530, disk r=24. Top yarıçapı = 14*DK.
-const ZOOM = { 1: 1, 2: 1.9, 3: 2.4 };
-const DK = { 1: 1, 2: 1.25, 3: 1.45 };
-const GK = { 1: 70, 2: 80, 3: 84 };         // kale yarı genişliği = GK*f  (2v2: 152, 3v3: 201.6)
+// Takım modları geometrisi. oyun.html'deki TAKIM_FW / TAKIM_FH / TAKIM_DK / TAKIM_GK ile AYNI olmalı.
+// Saha 320*ZW x 530*ZH dünya birimidir: DİKEY neredeyse 1v1 gibi (top yetişir), YATAY biraz geniş. İstemcide dikey kamera yoktur, yatay kamera yumuşaktır.
+//   2v2: saha 432x583, disk r=25.2 | 3v3: saha 512x610, disk r=26.4 | 1v1: saha 320x530, disk r=24.   Top yarıçapı = 14*DK.
+const ZW = { 1: 1, 2: 1.35, 3: 1.6 };       // genişlik katsayısı
+const ZH = { 1: 1, 2: 1.1, 3: 1.15 };       // yükseklik katsayısı (f: dikey ölçek; direk, santra, bot ofsetleri bununla ölçeklenir)
+const DK = { 1: 1, 2: 1.05, 3: 1.1 };       // disk / top katsayısı
+const KH = { 1: 70, 2: 96, 3: 108 };        // kale yarı genişliği (dünya birimi)
 function geo(T) {
-  const f = ZOOM[T], dk = DK[T], w = 320 * f, h = 530 * f, cx = 40 + w / 2;
-  return { f, dk, dr: 24 * dk, br: 14 * dk, direk: DIREK_R * f, sol: 40, ust: 35, w, h, sag: 40 + w, alt: 35 + h, mid: 35 + h / 2, cx, kSol: cx - GK[T] * f, kSag: cx + GK[T] * f };
+  const f = ZH[T], dk = DK[T], w = 320 * ZW[T], h = 530 * f, cx = 40 + w / 2;
+  return { f, dk, dr: 24 * dk, br: 14 * dk, direk: DIREK_R * f, sol: 40, ust: 35, w, h, sag: 40 + w, alt: 35 + h, mid: 35 + h / 2, cx, kSol: cx - KH[T], kSag: cx + KH[T] };
 }
 const GEO = { 1: geo(1), 2: geo(2), 3: geo(3) };
 const R6 = ['a', 'b', 'c', 'd', 'e', 'f'];
