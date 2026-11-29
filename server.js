@@ -1,9 +1,9 @@
 /* =====================================================================
-   NOXBALL MAÇ SUNUCUSU  (Render)   v2.6
+   NOXBALL MAÇ SUNUCUSU  (Render)   v2.7
    - SADECE maçı yönetir: fizik, skor, geri sayım, gol, bitiş. Hesap/kupa/eşleşme YOKTUR (hepsi Hugging Face'te).
    - Hugging Face oyuncuları eşleyince her oyuncuya İMZALI BİR BİLET verir (HMAC, MAC_SECRET ile).
    - Maç bitince sonuç, imzalı bir HTTP isteğiyle Hugging Face'e bildirilir.
-   v2.6: HIZLI KAYDIRMADA TOPUN İÇİNDEN GEÇME HATASI düzeltildi (yol üzeri çarpışma). Bot ZEKASI düşürüldü (hız aynı): topu gecikmeli görür, hızı yanlış tahmin eder, ara sıra dalgınlaşır, nişanı bozuk, kaleci kayık durur. Takım modlarında saha DİKEYDE neredeyse 1v1 kadar (top yetişir), YATAYDA biraz geniş (2v2: x1.35, 3v3: x1.75). Kale yatay genişlemeye göre ayarlandı.
+   v2.7: HIZLI KAYDIRMADA TOPUN İÇİNDEN GEÇME HATASI düzeltildi (yol üzeri çarpışma). Bot ZEKASI düşürüldü (hız aynı): topu gecikmeli görür, hızı yanlış tahmin eder, ara sıra dalgınlaşır, nişanı bozuk, kaleci kayık durur. Takım modlarında saha DİKEYDE neredeyse 1v1 kadar (top yetişir), YATAYDA biraz geniş (2v2: x1.35, 3v3: x1.75). Kale yatay genişlemeye göre ayarlandı.
          İstemcide yalnızca yatay, yumuşak kamera var. ZW / ZH / DK / KH değerleri oyun.html'deki TAKIM_FW / TAKIM_FH / TAKIM_DK / TAKIM_GK ile AYNI olmalıdır.
    v2.5: yarı saha kuralı 5 sn -> 8 sn.
    v2.4: bot biraz daha yavaş • takım arkadaşı insan topa yakınsa bot topa atlamaz.
@@ -37,8 +37,8 @@ const SANTRA_SURE = 600;      // santra hakkı en fazla 10 sn (60 adım/sn); top
 const YARIM_CEZA = 480;       // top bir takımın yarı sahasında 8 sn kalırsa rakibe +1 gol (istemci 5. sn'de uyarır)
 const GOL_KUTLAMA = 180;
 const MIN_MAC_MS = 15000;
-const KOPMA_TOLERANS = 6000;
-const SUSKUNLUK_MS = 7000;
+const KOPMA_TOLERANS = 12000;
+const SUSKUNLUK_MS = 15000;
 const ODA_BEKLEME_MS = 80000;
 
 // Takım modları geometrisi. oyun.html'deki TAKIM_FW / TAKIM_FH / TAKIM_DK / TAKIM_GK ile AYNI olmalı.
@@ -575,7 +575,10 @@ function donguBaslat() {
     let n = 0;
     while (birikim >= STEP && n < 8) {
       birikim -= STEP; n++;
-      for (const o of odalar.values()) if (o.basladi && !o.bitti2) { adim(o); if (!o.bitti2) goruntu(o); }
+      for (const o of odalar.values()) if (o.basladi && !o.bitti2) {
+        try { adim(o); if (!o.bitti2) goruntu(o); }
+        catch (e) { console.error('ODA HATASI', e && e.stack || e); o.bitti2 = true; try { macIptal(o); } catch (_) {} }
+      }
     }
     if (!odalar.size) { clearInterval(dongu); dongu = null; }
   }, 4);
@@ -611,7 +614,7 @@ const server = http.createServer((req, res) => {
   const yol = req.url.split('?')[0];
   if (yol === '/health' || yol === '/') {
     res.writeHead(200, Object.assign({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, CORS));
-    return res.end(JSON.stringify({ ok: 1, v: '2.6', odalar: odalar.size }));
+    return res.end(JSON.stringify({ ok: 1, v: '2.7', odalar: odalar.size }));
   }
   res.writeHead(404, CORS); res.end();
 });
@@ -671,7 +674,7 @@ wss.on('connection', ws => {
       case 'i': {
         const x = +m.x, y = +m.y;
         if (!isFinite(x) || !isFinite(y) || !o.basladi) return;
-        if (typeof m.n === 'number') { if (m.n <= oy.gSeq) return; oy.gSeq = m.n; }
+        if (typeof m.n === 'number') { if (m.n <= oy.gSeq && oy.gSeq - m.n < 50) return; oy.gSeq = m.n; }
         const d = diskOf(o, oy), r = d.r, G = o.G;
         d.hedefX = kisitla(x, G.sol + r, G.sag - r);
         d.hedefY = oy.renk === 'mavi' ? kisitla(y, G.mid + r, G.alt - r) : kisitla(y, G.ust + r, G.mid - r);
@@ -701,5 +704,8 @@ setInterval(() => {
   for (const ws of wss.clients) { if (!ws.canli) { try { ws.terminate(); } catch (_) {} continue; } ws.canli = false; try { ws.ping(); } catch (_) {} }
 }, 20000);
 
+process.on('uncaughtException', e => console.error('uncaughtException', e && e.stack || e));
+process.on('unhandledRejection', e => console.error('unhandledRejection', e));
+wss.on('error', () => {});
 ['SIGTERM', 'SIGINT'].forEach(s => process.on(s, () => process.exit(0)));
-server.listen(PORT, () => console.log('NOXBALL maç sunucusu v2.6 :' + PORT));
+server.listen(PORT, () => console.log('NOXBALL maç sunucusu v2.7 :' + PORT));
