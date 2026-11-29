@@ -1,8 +1,9 @@
 /* =====================================================================
-   NOXBALL MAÇ SUNUCUSU  (Render)   v2.4
+   NOXBALL MAÇ SUNUCUSU  (Render)   v2.5
    - SADECE maçı yönetir: fizik, skor, geri sayım, gol, bitiş. Hesap/kupa/eşleşme YOKTUR (hepsi Hugging Face'te).
    - Hugging Face oyuncuları eşleyince her oyuncuya İMZALI BİR BİLET verir (HMAC, MAC_SECRET ile).
    - Maç bitince sonuç, imzalı bir HTTP isteğiyle Hugging Face'e bildirilir.
+   v2.5: yarı saha kuralı 5 sn -> 8 sn.
    v2.4: bot biraz daha yavaş (6.0) • takım modlarında saha büyütüldü (ZOOM/DK) ve kale genişletildi (GK) • takım arkadaşı insan topa yakınsa bot topa atlamaz.
    v2.3:
      - BOT YAVAŞLATILDI: hareket hızı ~%40 düşürüldü, vuruş / savunma hız çarpanları da kısıldı (insana yakın tempo).
@@ -11,7 +12,7 @@
    v2.2:
      - SANTRA: gol yiyen takıma santra verilir. Rakip diskler santra çemberini (gol yiyen takımın renginde çizgi) geçemez.
        Santra takımı topa dokununca ya da 10 sn geçince kısıt kalkar.
-     - 5 SANİYE KURALI: top bir takımın yarı sahasında 5 sn'den fazla kalırsa rakibe +1 gol (istemci 3. saniyede uyarır).
+     - YARI SAHA KURALI: top bir takımın yarı sahasında uzun süre kalırsa rakibe +1 gol (v2.5: 8 sn, istemci 5. saniyede uyarır).
      - BOT: duvardaki topa duvar boyunca / içeri doğru vurur, sürekli bastırmaz (vuruş + geri çekilme).
    v2.1:
      - Takım modlarında disk ve top büyütüldü (DK): ekranda 3v3'te de küçülmez. Tüm diskler aynı boyutta.
@@ -41,7 +42,7 @@ const HEDEF_GOL = 3;
 const GERI_SAYIM = 180;
 const SANTRA_R = 60;          // santra çemberi yarıçapı (saha büyüklüğü f ile çarpılır): rakip disk bu çizgiyi geçemez
 const SANTRA_SURE = 600;      // santra hakkı en fazla 10 sn (60 adım/sn); top oynanmazsa kısıt kalkar
-const YARIM_CEZA = 300;       // top bir takımın yarı sahasında 5 sn kalırsa rakibe +1 gol (istemci 3. sn'de uyarır)
+const YARIM_CEZA = 480;       // top bir takımın yarı sahasında 8 sn kalırsa rakibe +1 gol (istemci 5. sn'de uyarır)
 const GOL_KUTLAMA = 180;
 const MIN_MAC_MS = 15000;
 const KOPMA_TOLERANS = 6000;
@@ -391,7 +392,7 @@ function botAdim(o) {
   if (o.insan < o.T) { const ir = o.botRenk === 'mavi' ? 'kirmizi' : 'mavi'; botTakim(o, ir, Array.from({ length: o.T - o.insan }, (_, i) => o.insan + i), Array.from({ length: o.insan }, (_, i) => o.dk[ir][i])); }   // insan takımında boş kalan yerler
 }
 
-// 5 SANİYE KURALI: top bir takımın yarı sahasında 5 sn'den fazla kalırsa rakibe +1 gol (istemci 3. saniyede o takımı uyarır).
+// 8 SANİYE KURALI: top bir takımın yarı sahasında 8 sn'den fazla kalırsa rakibe +1 gol (istemci 5. saniyede o takımı uyarır).
 function yarimKontrol(o) {
   if (o.gol.aktif) return;
   const t = o.top, G = o.G;
@@ -684,4 +685,4 @@ setInterval(() => {
 }, 20000);
 
 ['SIGTERM', 'SIGINT'].forEach(s => process.on(s, () => process.exit(0)));
-server.listen(PORT, () => console.log('NOXBALL maç sunucusu v2.4 :' + PORT));
+server.listen(PORT, () => console.log('NOXBALL maç sunucusu v2.5 :' + PORT));
