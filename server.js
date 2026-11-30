@@ -1,8 +1,12 @@
 /* =====================================================================
-   NOXBALL MAÇ SUNUCUSU  (Render)   v2.7
+   NOXBALL MAÇ SUNUCUSU  (Render)   v2.8
    - SADECE maçı yönetir: fizik, skor, geri sayım, gol, bitiş. Hesap/kupa/eşleşme YOKTUR (hepsi Hugging Face'te).
    - Hugging Face oyuncuları eşleyince her oyuncuya İMZALI BİR BİLET verir (HMAC, MAC_SECRET ile).
    - Maç bitince sonuç, imzalı bir HTTP isteğiyle Hugging Face'e bildirilir.
+   v2.8: KARAKTER İSTATİSTİKLERİ. Bilette oyuncunun karakteri (ko) gelir; her diskin
+         BÜYÜKLÜĞÜ (yarıçap), HIZI (üst hız sınırı + yumuşatma) ve ŞUT GÜCÜ (topa vuruş hızı) buna göre ayarlanır.
+         Her istatistik 0-100; çarpan 0.92 .. 1.08 (50 = standart). KSTAT tablosu oyun.html'deki ile AYNI olmalıdır.
+         Disk hız sınırı: KSTAT_HIZ_TAVAN (1v1 ölçeğinde hız 50 iken adım başına 14 birim). Beğenmezsen yalnızca bu sayıyı değiştir (oyun.html'de de!).
    v2.7: HIZLI KAYDIRMADA TOPUN İÇİNDEN GEÇME HATASI düzeltildi (yol üzeri çarpışma). Bot ZEKASI düşürüldü (hız aynı): topu gecikmeli görür, hızı yanlış tahmin eder, ara sıra dalgınlaşır, nişanı bozuk, kaleci kayık durur. Takım modlarında saha DİKEYDE neredeyse 1v1 kadar (top yetişir), YATAYDA biraz geniş (2v2: x1.35, 3v3: x1.75). Kale yatay genişlemeye göre ayarlandı.
          İstemcide yalnızca yatay, yumuşak kamera var. ZW / ZH / DK / KH değerleri oyun.html'deki TAKIM_FW / TAKIM_FH / TAKIM_DK / TAKIM_GK ile AYNI olmalıdır.
    v2.5: yarı saha kuralı 5 sn -> 8 sn.
@@ -10,7 +14,7 @@
    v2.3: bot yavaşlatıldı • bot duvar sıkışması kırıcı (rastgele geri çekilme).
    v2.2: SANTRA (rakip diskler santra çemberini geçemez) • YARI SAHA KURALI • botun duvardaki topa vuruşu.
    v2.1: takım modları • "vurdum ama top gitmedi" duvar kayma düzeltmesi • bot zekası yeniden yazıldı.
-   Biletteki  m: 2|3  takım boyutu (2v2 / 3v3), s = takım içi sıra (0..m-1). m yoksa 1v1.
+   Biletteki  m: 2|3  takım boyutu (2v2 / 3v3), s = takım içi sıra (0..m-1). m yoksa 1v1.  ko = karakter kimliği (c1..s1, boş = standart).
    Roller: 1v1 a,b | 2v2 mavi=a,b kırmızı=c,d | 3v3 mavi=a,b,c kırmızı=d,e,f | bot maçı: insanlar a,b,c...
    Ortam değişkenleri: MAC_SECRET, HF_URL, PORT
    ===================================================================== */
@@ -30,6 +34,7 @@ const STEP = 1000 / 60;
 const KOSE_R = 30, DIREK_R = 5;
 const SEKME = 0.94;
 const MAX_TOP_HIZI = 17;
+const TOP_TAVAN = MAX_TOP_HIZI * 1.08;   // en güçlü şutun mutlak top hızı sınırı
 const HEDEF_GOL = 3;
 const GERI_SAYIM = 180;
 const SANTRA_R = 60;          // santra çemberi yarıçapı (saha büyüklüğü f ile çarpılır): rakip disk bu çizgiyi geçemez
@@ -40,6 +45,21 @@ const MIN_MAC_MS = 15000;
 const KOPMA_TOLERANS = 12000;
 const SUSKUNLUK_MS = 15000;
 const ODA_BEKLEME_MS = 80000;
+
+/* ---------------- KARAKTER İSTATİSTİKLERİ (0-100) ----------------  [büyüklük, hız, şut gücü]
+   50 = standart (çarpan 1.00). Çarpan = 0.92 + değer * 0.0016  ->  0.92 .. 1.08.
+   Büyüklük = disk yarıçapı • Hız = disk üst hız sınırı + yumuşatma katsayısı • Şut = topa vuruş hızı.
+   Bu tablo oyun.html'deki KSTAT ile AYNI olmalıdır. Bilinmeyen / boş karakter = [50,50,50]. */
+const KSTAT = { c1: [60, 36, 44], c2: [54, 34, 52], c3: [40, 58, 42],
+                r1: [58, 56, 51], r2: [48, 58, 59], r3: [42, 70, 53],
+                l1: [80, 52, 58], l2: [55, 62, 73], l3: [45, 80, 65],
+                s1: [76, 64, 75] };
+const KSTAT_HIZ_TAVAN = 14;   // 1v1 ölçeğinde bir adımda (1/60 sn) disk en fazla bu kadar yol alır (hız 50 iken); büyük sahada sqrt(f) ile artar
+function statC(ko) {
+  const s = KSTAT[ko] || [50, 50, 50], m = v => 0.92 + v * 0.0016, hz = m(s[1]);
+  return { boy: m(s[0]), hiz: hz, sut: m(s[2]), k: 0.35 * hz, tavan: KSTAT_HIZ_TAVAN * hz };
+}
+const STAT_STD = statC('');
 
 // Takım modları geometrisi. oyun.html'deki TAKIM_FW / TAKIM_FH / TAKIM_DK / TAKIM_GK ile AYNI olmalı.
 // Saha 320*ZW x 530*ZH dünya birimidir: DİKEY neredeyse 1v1 gibi (top yetişir), YATAY biraz geniş. İstemcide dikey kamera yoktur, yatay kamera yumuşaktır.
@@ -70,6 +90,7 @@ function biletCoz(tk) {
     if (!R6.slice(0, p.m * 2).includes(p.p) || !(Number.isInteger(p.s) && p.s >= 0 && p.s < p.m)) return null;
     if (p.bot === 1) { const n = p.n | 0; if (!(n >= 1 && n <= p.m) || R6.indexOf(p.p) >= n) return null; }
   } else if (p.p !== 'a' && p.p !== 'b') return null;
+  p.ko = (typeof p.ko === 'string' && /^[a-z0-9_]{1,24}$/.test(p.ko)) ? p.ko : '';   // karakter kimliği (yoksa standart)
   return p;
 }
 
@@ -81,7 +102,7 @@ const kisitla = (v, a, b) => Math.max(a, Math.min(b, v));
 function baslangic(G, T, renk, slot) {
   return { x: T === 1 ? G.cx : G.sol + G.w * (slot + 1) / (T + 1), y: renk === 'mavi' ? G.alt - 85 * G.f : G.ust + 85 * G.f };
 }
-function yeniDisk(p, r) { return { x: p.x, y: p.y, r: r, vx: 0, vy: 0, hedefX: p.x, hedefY: p.y, ox0: p.x, oy0: p.y }; }
+function yeniDisk(p, r) { return { x: p.x, y: p.y, r: r, vx: 0, vy: 0, hedefX: p.x, hedefY: p.y, ox0: p.x, oy0: p.y, C: STAT_STD }; }
 function yeniOda(id, T, bot, botRenk, insan) {
   const G = GEO[T];
   const o = {
@@ -148,7 +169,15 @@ function santraKisit(o) {
   }
 }
 function diskleriHareket(o) {
-  for (const [d] of o.liste) { d.ox0 = d.x; d.oy0 = d.y; d.x += (d.hedefX - d.x) * 0.35; d.y += (d.hedefY - d.y) * 0.35; }
+  const hf = Math.sqrt(o.G.f);                    // büyük sahada hız sınırı sahayla birlikte büyür
+  for (const [d] of o.liste) {
+    d.ox0 = d.x; d.oy0 = d.y;
+    const C = d.C || STAT_STD;
+    let sx = (d.hedefX - d.x) * C.k, sy = (d.hedefY - d.y) * C.k;
+    const m = Math.hypot(sx, sy), tv = C.tavan * hf;      // karakterin hızı: adım başına en fazla tv birim
+    if (m > tv) { sx *= tv / m; sy *= tv / m; }
+    d.x += sx; d.y += sy;
+  }
   if (o.T > 1) diskAyir(o);
   santraKisit(o);
   for (const [d] of o.liste) { d.vx = d.x - d.ox0; d.vy = d.y - d.oy0; }
@@ -191,12 +220,13 @@ function carpismayiCoz(o, disk, renk) {
     }
   }
   const vg = Math.sqrt(disk.vx * disk.vx + disk.vy * disk.vy);
-  t.vx = nx * (vg * 0.95 + 4.2) + disk.vx * 0.35;
-  t.vy = ny * (vg * 0.95 + 4.2) + disk.vy * 0.35;
+  const SUT = (disk.C || STAT_STD).sut;                         // karakterin şut gücü çarpanı
+  t.vx = (nx * (vg * 0.95 + 4.2) + disk.vx * 0.35) * SUT;
+  t.vy = (ny * (vg * 0.95 + 4.2) + disk.vy * 0.35) * SUT;
   o.sonVuran = renk; olay(o, 1);
   if (o.santra) o.santra = '';                                  // topa dokunuldu: santra kısıtı biter
-  const mh = Math.sqrt(t.vx * t.vx + t.vy * t.vy);
-  if (mh > MAX_TOP_HIZI) { t.vx = (t.vx / mh) * MAX_TOP_HIZI; t.vy = (t.vy / mh) * MAX_TOP_HIZI; }
+  const mh = Math.sqrt(t.vx * t.vx + t.vy * t.vy), mx = MAX_TOP_HIZI * SUT;
+  if (mh > mx) { t.vx = (t.vx / mh) * mx; t.vy = (t.vy / mh) * mx; }
 }
 function direkCarpismasi(o, px, py) {
   const t = o.top, dr = o.G.direk, dx = t.x - px, dy = t.y - py, dist = Math.sqrt(dx * dx + dy * dy), minD = t.r + dr;
@@ -244,7 +274,7 @@ function santraSifirla(o) {
    Bakış: botun kendi kalesi y küçük, rakip kalesi y büyük olacak şekilde çevrilir (V()).
    Her tick: topun yörüngesi tahmin edilir -> en erken yetişen disk "forvet" olur, topun ARKASINA geçip rakip kaleye doğru vurur;
    en geride kalan "kaleci" olur (top kaleye gidiyorsa yörüngeyi keser), kalanlar "destek" olur (orta saha).
-   Hız insana yakın tutulur; duvar sıkışması her yerde (orta çizgi dahil) kırılır. */
+   Hız insana yakın tutulur; duvar sıkışması her yerde (orta çizgi dahil) kırılır. Botlar standart karakter (istatistik 50) kullanır. */
 const BOT_HIZ = 6.0;                       // diskin tick başına gerçek hızı (1v1 ölçeği); büyük sahada sqrt(f) ile büyür
 const BOT_VURUS = 1.2;                     // vuruş anı hız çarpanı
 const BOT_SAVUNMA = 1.15;                  // tehdit anı savunma hız çarpanı
@@ -438,7 +468,7 @@ function adim(o) {
   diskleriHareket(o);
 
   const gh = Math.sqrt(t.vx * t.vx + t.vy * t.vy);
-  if (gh > MAX_TOP_HIZI) { t.vx = (t.vx / gh) * MAX_TOP_HIZI; t.vy = (t.vy / gh) * MAX_TOP_HIZI; }
+  if (gh > TOP_TAVAN) { t.vx = (t.vx / gh) * TOP_TAVAN; t.vy = (t.vy / gh) * TOP_TAVAN; }
   t.x += t.vx; t.y += t.vy;
   t.aci += (t.vx + t.vy) * 0.035;
   t.vx *= t.surtunme; t.vy *= t.surtunme;
@@ -614,7 +644,7 @@ const server = http.createServer((req, res) => {
   const yol = req.url.split('?')[0];
   if (yol === '/health' || yol === '/') {
     res.writeHead(200, Object.assign({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, CORS));
-    return res.end(JSON.stringify({ ok: 1, v: '2.7', odalar: odalar.size }));
+    return res.end(JSON.stringify({ ok: 1, v: '2.8', odalar: odalar.size }));
   }
   res.writeHead(404, CORS); res.end();
 });
@@ -637,6 +667,10 @@ function odayaAl(ws, p) {
   }
   if (!oy) oy = o.oy[p.p] = { rol: p.p, renk: p.r, slot: T > 1 ? p.s : 0, ws: null, bagli: false, gor: 0, kopus: 0, gSeq: 0, emojiT: 0, ayrildi: false };
   else if (oy.renk !== p.r) return ws.close();
+  if (!o.basladi) {                                                  // KARAKTER İSTATİSTİKLERİ: maç başlamadan diskin büyüklük / hız / şut değerleri uygulanır
+    const d = diskOf(o, oy);
+    d.C = statC(p.ko); d.r = o.G.dr * d.C.boy;
+  }
   if (oy.ws && oy.ws !== ws) { oy.ws.oy = null; try { oy.ws.close(); } catch (_) {} }
   oy.ws = ws; oy.bagli = true; oy.gor = Date.now(); oy.kopus = 0;
   ws.oy = oy; ws.oda = o;
@@ -708,4 +742,4 @@ process.on('uncaughtException', e => console.error('uncaughtException', e && e.s
 process.on('unhandledRejection', e => console.error('unhandledRejection', e));
 wss.on('error', () => {});
 ['SIGTERM', 'SIGINT'].forEach(s => process.on(s, () => process.exit(0)));
-server.listen(PORT, () => console.log('NOXBALL maç sunucusu v2.7 :' + PORT));
+server.listen(PORT, () => console.log('NOXBALL maç sunucusu v2.8 :' + PORT));
