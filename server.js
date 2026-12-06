@@ -42,6 +42,7 @@ const SANTRA_R = 60;          // santra çemberi yarıçapı (saha büyüklüğ�
 const SANTRA_SURE = 600;      // santra hakkı en fazla 10 sn (60 adım/sn); top oynanmazsa kısıt kalkar
 const YARIM_CEZA = 480;       // top bir takımın yarı sahasında 8 sn kalırsa rakibe +1 gol (istemci 5. sn'de uyarır)
 const GOL_KUTLAMA = 180;
+const MAC_SURE = 120 * 60, ALTIN_SURE = 30 * 60;   // 2 dk maç, eşitlikte 30 sn altın gol (sonra da ilk gol kazanır)
 const MIN_MAC_MS = 15000;
 const KOPMA_TOLERANS = 12000;
 const SUSKUNLUK_MS = 15000;
@@ -113,7 +114,7 @@ function yeniOda(id, T, bot, botRenk, insan) {
     top: { x: G.cx, y: G.mid, r: G.br, vx: 0, vy: 0, surtunme: 0.986, aci: 0 },
     dk: { mavi: [], kirmizi: [] }, liste: [],
     gol: { aktif: false, kim: '', z: 0 },
-    skorM: 0, skorK: 0, bitenKim: null, sonVuran: 'mavi', sayac: GERI_SAYIM, tick: 0,
+    skorM: 0, skorK: 0, mt: MAC_SURE, altin: false, bitenKim: null, sonVuran: 'mavi', sayac: GERI_SAYIM, tick: 0,
     santra: '', santraBek: '', santraT: 0, ySide: '', yTick: 0,
     sSonAnahtar: '', sSonG: 0, sSonV: 0, sSonZaman: 0,
     botTohum: Math.random() * 100, bs: {}
@@ -256,7 +257,7 @@ function golBaslat(o, kim, ceza) {
   const vs = Math.sqrt(t.vx * t.vx + t.vy * t.vy), sallanma = Math.min(18, Math.max(5, vs * 0.8));
   if (kim === 'mavi') o.skorM++; else o.skorK++;
   yayin(o, { k: 'g', t: zaman(o), w: kim, m: o.skorM, r: o.skorK, s: Math.round(sallanma * 10) / 10, p: ceza ? 1 : 0 });
-  if (o.skorM >= HEDEF_GOL || o.skorK >= HEDEF_GOL) o.bitenKim = kim;
+  if (o.altin || o.skorM >= HEDEF_GOL || o.skorK >= HEDEF_GOL) o.bitenKim = kim;   // altın gol: ilk atan kazanır
   t.vx *= 0.2; t.vy *= 0.2;
 }
 function santraSifirla(o) {
@@ -465,6 +466,16 @@ function adim(o) {
     return;
   }
 
+  if (o.mt > 0) o.mt--;
+  if (o.mt === 0 && !o.altin) {                         // süre doldu
+    if (o.skorM !== o.skorK) {
+      const kz = o.skorM > o.skorK ? 'mavi' : 'kirmizi';
+      if (o.v2) macBitirV2(o, kz, 'bitti'); else macBitir(o, rolOf(o, kz), 'bitti');
+      return;
+    }
+    o.altin = true; o.mt = ALTIN_SURE;                  // eşitlik: altın gol
+    yayin(o, { k: 'alt' });
+  }
   if (o.bot) botAdim(o);
   diskleriHareket(o);
 
@@ -514,10 +525,10 @@ function goruntu(o) {
   for (const d of o.dk.kirmizi) rk.push(r(d.x), r(d.y));
   const now = Date.now();
   const q = o.santra === 'mavi' ? 1 : o.santra === 'kirmizi' ? 2 : 0, ys = o.ySide === 'mavi' ? 1 : o.ySide === 'kirmizi' ? 2 : 0;
-  const anahtar = b.join() + '|' + m.join() + '|' + rk.join() + '|' + g + v + '|' + Math.ceil(o.sayac / 60) + '|' + q + ys;
+  const anahtar = b.join() + '|' + m.join() + '|' + rk.join() + '|' + g + v + '|' + Math.ceil(o.sayac / 60) + '|' + q + ys + '|' + Math.ceil(o.mt / 60) + o.altin;
   if (g === 0 && !durumDegisti && anahtar === o.sSonAnahtar && now - o.sSonZaman < 250) return;   // hiçbir şey kıpırdamıyor: bant genişliği harcama
   o.sSonAnahtar = anahtar; o.sSonZaman = now; o.sSonG = g; o.sSonV = v;
-  yayin(o, { k: o.v2 ? 's2' : 's', t: zaman(o), b: b, m: m, r: rk, g: g, z: o.gol.z, v: v, c: o.sayac, q: q, ys: ys, yt: o.yTick }, true);
+  yayin(o, { k: o.v2 ? 's2' : 's', t: zaman(o), b: b, m: m, r: rk, g: g, z: o.gol.z, v: v, c: o.sayac, q: q, ys: ys, yt: o.yTick, mt: Math.ceil(o.mt / 60), al: o.altin ? 1 : 0 }, true);
 }
 
 /* ---------------- Maç yaşam döngüsü ---------------- */
