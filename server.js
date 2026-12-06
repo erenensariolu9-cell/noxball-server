@@ -1,8 +1,9 @@
 /* =====================================================================
-   NOXBALL MAÇ SUNUCUSU  (Render)   v2.8
+   NOXBALL MAÇ SUNUCUSU  (Render)   v2.9
    - SADECE maçı yönetir: fizik, skor, geri sayım, gol, bitiş. Hesap/kupa/eşleşme YOKTUR (hepsi Hugging Face'te).
    - Hugging Face oyuncuları eşleyince her oyuncuya İMZALI BİR BİLET verir (HMAC, MAC_SECRET ile).
    - Maç bitince sonuç, imzalı bir HTTP isteğiyle Hugging Face'e bildirilir.
+   v2.9: BOTLAR YAVAŞLATILDI (hız 6.0->4.5, topu daha geç görür, daha çok dalgın/ıska) • çarpan aralığı 0.88..1.12 • yeni karakterler c4 c5 r4 l4 l5.
    v2.8: KARAKTER İSTATİSTİKLERİ. Bilette oyuncunun karakteri (ko) gelir; her diskin
          BÜYÜKLÜĞÜ (yarıçap), HIZI (üst hız sınırı + yumuşatma) ve ŞUT GÜCÜ (topa vuruş hızı) buna göre ayarlanır.
          Her istatistik 0-100; çarpan 0.92 .. 1.08 (50 = standart). KSTAT tablosu oyun.html'deki ile AYNI olmalıdır.
@@ -47,16 +48,16 @@ const SUSKUNLUK_MS = 15000;
 const ODA_BEKLEME_MS = 80000;
 
 /* ---------------- KARAKTER İSTATİSTİKLERİ (0-100) ----------------  [büyüklük, hız, şut gücü]
-   50 = standart (çarpan 1.00). Çarpan = 0.92 + değer * 0.0016  ->  0.92 .. 1.08.
+   50 = standart (çarpan 1.00). Çarpan = 0.88 + değer * 0.0024  ->  0.88 .. 1.12.
    Büyüklük = disk yarıçapı • Hız = disk üst hız sınırı + yumuşatma katsayısı • Şut = topa vuruş hızı.
    Bu tablo oyun.html'deki KSTAT ile AYNI olmalıdır. Bilinmeyen / boş karakter = [50,50,50]. */
-const KSTAT = { c1: [60, 36, 44], c2: [54, 34, 52], c3: [40, 58, 42],
-                r1: [58, 56, 51], r2: [48, 58, 59], r3: [42, 70, 53],
-                l1: [80, 52, 58], l2: [55, 62, 73], l3: [45, 80, 65],
+const KSTAT = { c1: [60, 36, 44], c2: [54, 34, 52], c3: [40, 58, 42], c4: [64, 38, 50], c5: [46, 54, 40],
+                r1: [58, 56, 51], r2: [48, 58, 59], r3: [42, 70, 53], r4: [52, 64, 62],
+                l1: [80, 52, 58], l2: [55, 62, 73], l3: [45, 80, 65], l4: [72, 66, 70], l5: [58, 76, 80],
                 s1: [76, 64, 75] };
 const KSTAT_HIZ_TAVAN = 14;   // 1v1 ölçeğinde bir adımda (1/60 sn) disk en fazla bu kadar yol alır (hız 50 iken); büyük sahada sqrt(f) ile artar
 function statC(ko) {
-  const s = KSTAT[ko] || [50, 50, 50], m = v => 0.92 + v * 0.0016, hz = m(s[1]);
+  const s = KSTAT[ko] || [50, 50, 50], m = v => 0.88 + v * 0.0024, hz = m(s[1]);
   return { boy: m(s[0]), hiz: hz, sut: m(s[2]), k: 0.35 * hz, tavan: KSTAT_HIZ_TAVAN * hz };
 }
 const STAT_STD = statC('');
@@ -275,12 +276,12 @@ function santraSifirla(o) {
    Her tick: topun yörüngesi tahmin edilir -> en erken yetişen disk "forvet" olur, topun ARKASINA geçip rakip kaleye doğru vurur;
    en geride kalan "kaleci" olur (top kaleye gidiyorsa yörüngeyi keser), kalanlar "destek" olur (orta saha).
    Hız insana yakın tutulur; duvar sıkışması her yerde (orta çizgi dahil) kırılır. Botlar standart karakter (istatistik 50) kullanır. */
-const BOT_HIZ = 6.0;                       // diskin tick başına gerçek hızı (1v1 ölçeği); büyük sahada sqrt(f) ile büyür
-const BOT_VURUS = 1.2;                     // vuruş anı hız çarpanı
-const BOT_SAVUNMA = 1.15;                  // tehdit anı savunma hız çarpanı
-const BOT_GECIKME = 12;                    // bot topu bu kadar adım (~0.2 sn) GECİKMİŞ görür: yön değişimlerini geç fark eder
-const BOT_DALGIN_P = 0.003;                // her adımda dalgınlığa düşme ihtimali (~5 sn'de bir); dalgınken bot yeni karar vermez
-const BOT_AKILLI_NISAN = 0.5;              // vuruşta rakibin boşluğunu arayarak nişan alma ihtimali (diğer vuruşlar kale ortasına)
+const BOT_HIZ = 4.5;                       // diskin tick başına gerçek hızı (1v1 ölçeği); büyük sahada sqrt(f) ile büyür
+const BOT_VURUS = 1.05;                    // vuruş anı hız çarpanı
+const BOT_SAVUNMA = 1.0;                   // tehdit anı savunma hız çarpanı
+const BOT_GECIKME = 22;                    // bot topu bu kadar adım (~0.2 sn) GECİKMİŞ görür: yön değişimlerini geç fark eder
+const BOT_DALGIN_P = 0.008;                // her adımda dalgınlığa düşme ihtimali (~5 sn'de bir); dalgınken bot yeni karar vermez
+const BOT_AKILLI_NISAN = 0.2;              // vuruşta rakibin boşluğunu arayarak nişan alma ihtimali (diğer vuruşlar kale ortasına)
 const SIKISMA_ADIM = 75;                   // top duvarda ~1.2 sn kıpırdamazsa geri çekil
 function topIz(o, n, bak) {                // topun n tick sonrasını tahmin et (duvar sekmeli, disksiz); bak: bakılan (gecikmeli/yanlış) top durumu
   const t = o.top, G = o.G, r = t.r, out = [], s0 = bak || t;
@@ -401,7 +402,7 @@ function botTakim(o, renk, slotlar, insanlar) {
       let vur = hizali && yakin < minM + 90 * f && (hizTop > 2 ? kk <= 6 : st.bek >= 26);
       // Vuruş en fazla 8 adım sürer, sonra 30 adım geri çekilip yeniden hizalanır: top duvara sıkıştırılmaz
       if (vur) {
-        if (!st.vBas) { st.vBas = o.tick; st.hata = Math.random() < 0.4 ? (Math.random() - 0.5) * 2 * 70 * f : 0; st.akilli = Math.random() < BOT_AKILLI_NISAN; }
+        if (!st.vBas) { st.vBas = o.tick; st.hata = Math.random() < 0.65 ? (Math.random() - 0.5) * 2 * 90 * f : 0; st.akilli = Math.random() < BOT_AKILLI_NISAN; }
         const gec = o.tick - st.vBas;
         if (gec > 8) { if (gec < 38) vur = false; else st.vBas = o.tick; }
       } else if (st.vBas && o.tick - st.vBas > 60) st.vBas = 0;
