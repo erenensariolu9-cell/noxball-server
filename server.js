@@ -1,4 +1,4 @@
-/* =====================================================================
+/* =====================================================================
    NOXBALL MAÇ SUNUCUSU  (Render)   v2.9
    - SADECE maçı yönetir: fizik, skor, geri sayım, gol, bitiş. Hesap/kupa/eşleşme YOKTUR (hepsi Hugging Face'te).
    - Hugging Face oyuncuları eşleyince her oyuncuya İMZALI BİR BİLET verir (HMAC, MAC_SECRET ile).
@@ -22,6 +22,7 @@
 'use strict';
 const http = require('http');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { WebSocketServer } = require('ws');
 
 const PORT = +process.env.PORT || 10000;
@@ -256,6 +257,7 @@ function golBaslat(o, kim, ceza) {
   o.santra = ''; o.ySide = ''; o.yTick = 0;
   const vs = Math.sqrt(t.vx * t.vx + t.vy * t.vy), sallanma = Math.min(18, Math.max(5, vs * 0.8));
   if (kim === 'mavi') o.skorM++; else o.skorK++;
+  if (o.rec || o.sayac <= 0) { if (!o.rec) o.rec = { f: [], g: [] }; o.rec.g.push([Math.round(o.tick * STEP / 100) / 10, kim === 'mavi' ? 0 : 1, o.skorM, o.skorK]); }
   yayin(o, { k: 'g', t: zaman(o), w: kim, m: o.skorM, r: o.skorK, s: Math.round(sallanma * 10) / 10, p: ceza ? 1 : 0 });
   if (o.altin || o.skorM >= HEDEF_GOL || o.skorK >= HEDEF_GOL) o.bitenKim = kim;   // altın gol: ilk atan kazanır
   t.vx *= 0.2; t.vy *= 0.2;
@@ -513,8 +515,29 @@ function adim(o) {
 
 // Anlık görüntü. 1v1: k:'s'   Takım: k:'s2'  (m ve r dizileri 2*T sayı: [x0,y0,x1,y1,...])
 // q: santra hakkı (0 yok, 1 mavi, 2 kırmızı) • ys: topun bulunduğu yarı (0 orta, 1 mavi, 2 kırmızı) • yt: o yarıda kaç adımdır
+// ---- TAM MAÇ KAYDI: ~12 Hz, tamsayı konumlar, kare başına [saniye, skorM, skorK, top x,y, diskler...] ----
+function kayitKare(o) {
+  if (o.sayac > 0 || o.tick % 5 !== 0) return;
+  if (!o.rec) o.rec = { f: [], g: [] };
+  if (o.rec.f.length > 2600) return;                     // ~3.6 dk üstü kaydedilmez (güvenlik)
+  const f = [Math.round(o.tick * STEP / 100) / 10, o.skorM, o.skorK, Math.round(o.top.x), Math.round(o.top.y)];
+  for (const d of o.dk.mavi) f.push(Math.round(d.x), Math.round(d.y));
+  for (const d of o.dk.kirmizi) f.push(Math.round(d.x), Math.round(d.y));
+  o.rec.f.push(f);
+}
+function kayitPaketle(o) {
+  try {
+    if (!o.rec || o.rec.f.length < 5) return null;
+    const dl = [], prev = [];
+    o.rec.f.forEach((f, i) => { dl.push(i === 0 ? f : f.map((v, j) => j < 3 ? v : v - (o.rec.f[i - 1][j] || 0))); });
+    const rec = { v: 1, T: o.T, hz: 12, f: dl,
+      g: o.rec.g, oy: o.roller.map(r => { const q = o.oy[r]; return q ? { rol: r, renk: q.renk, slot: q.slot, ko: q.ko || '' } : null; }).filter(Boolean) };
+    return zlib.gzipSync(Buffer.from(JSON.stringify(rec))).toString('base64');
+  } catch (e) { console.error('[KAYIT]', e.message); return null; }
+}
 function goruntu(o) {
   o.tick++;
+  kayitKare(o);
   const t = o.top;
   const g = o.gol.aktif ? (o.gol.kim === 'mavi' ? 1 : 2) : 0, v = o.sonVuran === 'kirmizi' ? 1 : 0;
   const durumDegisti = g !== o.sSonG || v !== o.sSonV;
@@ -549,13 +572,13 @@ function macBitir(o, kazRol, neden) {          // 1v1
   const kazRenk = renkOf(o, kazRol);
   yayin(o, { k: 'son', w: kazRenk, m: o.skorM, r: o.skorK, n: neden });
   const golOf = rol => renkOf(o, rol) === 'mavi' ? o.skorM : o.skorK;
-  sonucBildir({ mid: o.id, kazanan: kazRol, gol: { a: golOf('a'), b: golOf('b') }, neden: neden, sure: Date.now() - o.t0 });
+  sonucBildir({ mid: o.id, kazanan: kazRol, gol: { a: golOf('a'), b: golOf('b') }, neden: neden, sure: Date.now() - o.t0, rec: kayitPaketle(o) });
   odaKapat(o, 2500);
 }
 function macBitirV2(o, kazRenk, neden) {       // 2v2 / 3v3: kazanan takım rengi
   if (o.bitti2) return;
   yayin(o, { k: 'son', w: kazRenk, m: o.skorM, r: o.skorK, n: neden });
-  sonucBildir({ mid: o.id, mod: 'v' + o.T, kazanan: kazRenk, gol: { mavi: o.skorM, kirmizi: o.skorK }, neden: neden, sure: Date.now() - o.t0 });
+  sonucBildir({ mid: o.id, mod: 'v' + o.T, kazanan: kazRenk, gol: { mavi: o.skorM, kirmizi: o.skorK }, neden: neden, sure: Date.now() - o.t0, rec: kayitPaketle(o) });
   odaKapat(o, 2500);
 }
 function macIptal(o) {
@@ -677,12 +700,13 @@ function odayaAl(ws, p) {
     const diger = o.oy[digerRol(p.p)];
     if (diger && diger.renk === p.r) return ws.close();            // aynı renk iki oyuncu: olmamalı
   }
-  if (!oy) oy = o.oy[p.p] = { rol: p.p, renk: p.r, slot: T > 1 ? p.s : 0, ws: null, bagli: false, gor: 0, kopus: 0, gSeq: 0, emojiT: 0, ayrildi: false };
+  if (!oy) oy = o.oy[p.p] = { rol: p.p, renk: p.r, slot: T > 1 ? p.s : 0, ws: null, bagli: false, gor: 0, kopus: 0, gSeq: 0, emojiT: 0, ayrildi: false, ko: p.ko };
   else if (oy.renk !== p.r) return ws.close();
   if (!o.basladi) {                                                  // KARAKTER İSTATİSTİKLERİ: maç başlamadan diskin büyüklük / hız / şut değerleri uygulanır
     const d = diskOf(o, oy);
     d.C = statC(p.ko); d.r = o.G.dr * d.C.boy;
   }
+  if (p.ko) oy.ko = p.ko;
   if (oy.ws && oy.ws !== ws) { oy.ws.oy = null; try { oy.ws.close(); } catch (_) {} }
   oy.ws = ws; oy.bagli = true; oy.gor = Date.now(); oy.kopus = 0;
   ws.oy = oy; ws.oda = o;
