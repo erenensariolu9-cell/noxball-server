@@ -1,4 +1,4 @@
-/* =====================================================================
+/* =====================================================================
    NOXBALL MAÇ SUNUCUSU  (Render)   v2.9
    - SADECE maçı yönetir: fizik, skor, geri sayım, gol, bitiş. Hesap/kupa/eşleşme YOKTUR (hepsi Hugging Face'te).
    - Hugging Face oyuncuları eşleyince her oyuncuya İMZALI BİR BİLET verir (HMAC, MAC_SECRET ile).
