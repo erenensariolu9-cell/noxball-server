@@ -17,6 +17,7 @@
    v2.1: takım modları • "vurdum ama top gitmedi" duvar kayma düzeltmesi • bot zekası yeniden yazıldı.
    Biletteki  m: 2|3  takım boyutu (2v2 / 3v3), s = takım içi sıra (0..m-1). m yoksa 1v1.  ko = karakter kimliği (c1..s1, boş = standart).
    Roller: 1v1 a,b | 2v2 mavi=a,b kırmızı=c,d | 3v3 mavi=a,b,c kırmızı=d,e,f | bot maçı: insanlar a,b,c...
+   v3.0: ETKİNLİK MODLARI (büyük kafa / buz saha / 2x hız). Biletteki dm alanından okunur; index.html ile birlikte güncellenmeli.
    Ortam değişkenleri: MAC_SECRET, HF_URL, PORT
    ===================================================================== */
 'use strict';
@@ -64,6 +65,9 @@ function statC(ko) {
 }
 const STAT_STD = statC('');
 
+/* ---- ETKİNLİK MODLARI (index.html ile aynı olmalı) ---- */
+const KAFA_CARPAN = 1.55, BUZ_SURTUNME = 0.997, BUZ_KAYMA = 0.88;
+
 // Takım modları geometrisi. oyun.html'deki TAKIM_FW / TAKIM_FH / TAKIM_DK / TAKIM_GK ile AYNI olmalı.
 // Saha 320*ZW x 530*ZH dünya birimidir: DİKEY neredeyse 1v1 gibi (top yetişir), YATAY biraz geniş. İstemcide dikey kamera yoktur, yatay kamera yumuşaktır.
 //   2v2: saha 432x583, disk r=25.2 | 3v3: saha 560x636, disk r=26.4 | 1v1: saha 320x530, disk r=24.   Top yarıçapı = 14*DK.
@@ -93,6 +97,7 @@ function biletCoz(tk) {
     if (!R6.slice(0, p.m * 2).includes(p.p) || !(Number.isInteger(p.s) && p.s >= 0 && p.s < p.m)) return null;
     if (p.bot === 1) { const n = p.n | 0; if (!(n >= 1 && n <= p.m) || R6.indexOf(p.p) >= n) return null; }
   } else if (p.p !== 'a' && p.p !== 'b') return null;
+  p.dm = (!p.m && ['kafa', 'buz', 'hiz'].includes(p.dm)) ? p.dm : '';   // etkinlik modu (yalnızca 1v1)
   p.ko = (typeof p.ko === 'string' && /^[a-z0-9_]{1,24}$/.test(p.ko)) ? p.ko : '';   // karakter kimliği (yoksa standart)
   return p;
 }
@@ -173,13 +178,15 @@ function santraKisit(o) {
 }
 function diskleriHareket(o) {
   const hf = Math.sqrt(o.G.f);                    // büyük sahada hız sınırı sahayla birlikte büyür
-  for (const [d] of o.liste) {
+  for (const [d, renk] of o.liste) {
     d.ox0 = d.x; d.oy0 = d.y;
     const C = d.C || STAT_STD;
     let sx = (d.hedefX - d.x) * C.k, sy = (d.hedefY - d.y) * C.k;
     const m = Math.hypot(sx, sy), tv = C.tavan * hf;      // karakterin hızı: adım başına en fazla tv birim
     if (m > tv) { sx *= tv / m; sy *= tv / m; }
+    if (o.dm === 'buz') { sx = d.vx * BUZ_KAYMA + sx * (1 - BUZ_KAYMA); sy = d.vy * BUZ_KAYMA + sy * (1 - BUZ_KAYMA); }   // buz: diskler kayar (index.html ile aynı)
     d.x += sx; d.y += sy;
+    if (o.dm === 'buz') diskKisit(o, d, renk);
   }
   if (o.T > 1) diskAyir(o);
   santraKisit(o);
@@ -628,6 +635,15 @@ function sonucBildir(sonuc) {
   dene();
 }
 
+// 2x HIZ: her adımda fizik iki kez işler; maç süresi ve 8 sn kuralı iki kez saymaz
+function ikinciAdim(o) {
+  if (o.dm !== 'hiz' || o.bitti2 || o.sayac > 0 || o.gol.aktif) return;
+  const mt = o.mt, yt = o.yTick, ys = o.ySide;
+  adim(o);
+  if (o.mt < mt) o.mt = mt;
+  if (!o.gol.aktif && o.ySide === ys) o.yTick = yt;
+}
+
 /* ---------------- Ana döngü: tüm odalar sabit 60 Hz ---------------- */
 let dongu = null, sonHr = 0n, birikim = 0;
 function donguBaslat() {
@@ -641,7 +657,7 @@ function donguBaslat() {
     while (birikim >= STEP && n < 8) {
       birikim -= STEP; n++;
       for (const o of odalar.values()) if (o.basladi && !o.bitti2) {
-        try { adim(o); if (!o.bitti2) goruntu(o); }
+        try { adim(o); ikinciAdim(o); if (!o.bitti2) goruntu(o); }
         catch (e) { console.error('ODA HATASI', e && e.stack || e); o.bitti2 = true; try { macIptal(o); } catch (_) {} }
       }
     }
@@ -679,7 +695,7 @@ const server = http.createServer((req, res) => {
   const yol = req.url.split('?')[0];
   if (yol === '/health' || yol === '/') {
     res.writeHead(200, Object.assign({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, CORS));
-    return res.end(JSON.stringify({ ok: 1, v: '2.8', odalar: odalar.size }));
+    return res.end(JSON.stringify({ ok: 1, v: '3.0', odalar: odalar.size }));
   }
   res.writeHead(404, CORS); res.end();
 });
@@ -693,7 +709,7 @@ function odayaAl(ws, p) {
   const T = (p.m === 2 || p.m === 3) ? p.m : 1, bot = T > 1 && p.bot === 1;
   if (bitenler.has(p.mid)) return gonder(ws, { k: 'iptal' }), ws.close();
   let o = odalar.get(p.mid);
-  if (!o) { o = yeniOda(p.mid, T, bot, p.r === 'mavi' ? 'kirmizi' : 'mavi', bot ? (p.n | 0) : T); odalar.set(p.mid, o); donguBaslat(); }
+  if (!o) { o = yeniOda(p.mid, T, bot, p.r === 'mavi' ? 'kirmizi' : 'mavi', bot ? (p.n | 0) : T); o.dm = p.dm; if (o.dm === 'buz') o.top.surtunme = BUZ_SURTUNME; odalar.set(p.mid, o); donguBaslat(); }
   if (o.bitti2 || o.T !== T || o.bot !== bot) return gonder(ws, { k: 'iptal' }), ws.close();
   let oy = o.oy[p.p];
   if (T === 1) {
@@ -704,7 +720,7 @@ function odayaAl(ws, p) {
   else if (oy.renk !== p.r) return ws.close();
   if (!o.basladi) {                                                  // KARAKTER İSTATİSTİKLERİ: maç başlamadan diskin büyüklük / hız / şut değerleri uygulanır
     const d = diskOf(o, oy);
-    d.C = statC(p.ko); d.r = o.G.dr * d.C.boy;
+    d.C = statC(p.ko); d.r = o.G.dr * d.C.boy * (o.dm === 'kafa' ? KAFA_CARPAN : 1);
   }
   if (p.ko) oy.ko = p.ko;
   if (oy.ws && oy.ws !== ws) { oy.ws.oy = null; try { oy.ws.close(); } catch (_) {} }
@@ -778,4 +794,4 @@ process.on('uncaughtException', e => console.error('uncaughtException', e && e.s
 process.on('unhandledRejection', e => console.error('unhandledRejection', e));
 wss.on('error', () => {});
 ['SIGTERM', 'SIGINT'].forEach(s => process.on(s, () => process.exit(0)));
-server.listen(PORT, () => console.log('NOXBALL maç sunucusu v2.8 :' + PORT));
+server.listen(PORT, () => console.log('NOXBALL maç sunucusu v3.0 :' + PORT));
