@@ -615,6 +615,7 @@ function oyuncuAyrildi(o, rol) {
 
 /* ---------------- Sonucu Hugging Face'e bildir (imzalı, tekrar denemeli) ---------------- */
 function sonucBildir(sonuc) {
+  if (String(sonuc.mid).startsWith('yt-')) return;   // yük testi maçı: bildirilmez
   if (!HF_URL || !SECRET || typeof fetch !== 'function') { console.warn('[SONUC] HF_URL/MAC_SECRET yok, bildirilemedi:', sonuc.mid); return; }
   const govde = JSON.stringify(sonuc);
   const imza = crypto.createHmac('sha256', SECRET).update(govde).digest('hex');
@@ -644,6 +645,18 @@ function ikinciAdim(o) {
   if (!o.gol.aktif && o.ySide === ys) o.yTick = yt;
 }
 
+/* ---------------- Yük ölçümü ve test maçları ---------------- */
+const olc = { adim: 0, is: 0, t: Date.now(), hz: 60, yuk: 0 };   // hz: saniyede işlenen fizik adımı (sağlıklıyken 60), yuk: fiziğe giden zaman %
+setInterval(() => {
+  const simdi = Date.now(), sn = (simdi - olc.t) / 1000 || 1;
+  olc.hz = dongu ? Math.round(olc.adim / sn) : 60; olc.yuk = Math.round(olc.is / (sn * 10));
+  olc.adim = 0; olc.is = 0; olc.t = simdi;
+}, 2000);
+function testSurdur(o) {   // test maçı gol / 8 sn kuralı / süre yüzünden bitmez, top hareket eder (gerçek maç kadar iş yapsın)
+  o.skorM = 0; o.skorK = 0; o.mt = MAC_SURE; o.yTick = 0;
+  if (o.tick % 90 === 0) { o.top.vx = Math.random() * 12 - 6; o.top.vy = Math.random() * 12 - 6; }
+}
+
 /* ---------------- Ana döngü: tüm odalar sabit 60 Hz ---------------- */
 let dongu = null, sonHr = 0n, birikim = 0;
 function donguBaslat() {
@@ -653,14 +666,15 @@ function donguBaslat() {
     const now = process.hrtime.bigint();
     birikim += Number(now - sonHr) / 1e6; sonHr = now;
     if (birikim > 250) birikim = 250;
-    let n = 0;
+    let n = 0; const olcBas = process.hrtime.bigint();
     while (birikim >= STEP && n < 8) {
       birikim -= STEP; n++;
       for (const o of odalar.values()) if (o.basladi && !o.bitti2) {
-        try { adim(o); ikinciAdim(o); if (!o.bitti2) goruntu(o); }
+        try { if (o.test) testSurdur(o); adim(o); ikinciAdim(o); if (!o.bitti2) goruntu(o); }
         catch (e) { console.error('ODA HATASI', e && e.stack || e); o.bitti2 = true; try { macIptal(o); } catch (_) {} }
       }
     }
+    olc.adim += n; olc.is += Number(process.hrtime.bigint() - olcBas) / 1e6;
     if (!odalar.size) { clearInterval(dongu); dongu = null; }
   }, 4);
 }
@@ -695,7 +709,7 @@ const server = http.createServer((req, res) => {
   const yol = req.url.split('?')[0];
   if (yol === '/health' || yol === '/') {
     res.writeHead(200, Object.assign({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, CORS));
-    return res.end(JSON.stringify({ ok: 1, v: '3.0', odalar: odalar.size }));
+    return res.end(JSON.stringify({ ok: 1, v: '3.0', odalar: odalar.size, test: [...odalar.values()].filter(o => o.test).length, hz: olc.hz, yuk: olc.yuk, ram: Math.round(process.memoryUsage().rss / 1048576) }));
   }
   res.writeHead(404, CORS); res.end();
 });
@@ -709,7 +723,7 @@ function odayaAl(ws, p) {
   const T = (p.m === 2 || p.m === 3) ? p.m : 1, bot = T > 1 && p.bot === 1;
   if (bitenler.has(p.mid)) return gonder(ws, { k: 'iptal' }), ws.close();
   let o = odalar.get(p.mid);
-  if (!o) { o = yeniOda(p.mid, T, bot, p.r === 'mavi' ? 'kirmizi' : 'mavi', bot ? (p.n | 0) : T); o.dm = p.dm; if (o.dm === 'buz') o.top.surtunme = BUZ_SURTUNME; odalar.set(p.mid, o); donguBaslat(); }
+  if (!o) { o = yeniOda(p.mid, T, bot, p.r === 'mavi' ? 'kirmizi' : 'mavi', bot ? (p.n | 0) : T); o.dm = p.dm; o.test = p.mid.startsWith('yt-'); if (o.dm === 'buz') o.top.surtunme = BUZ_SURTUNME; odalar.set(p.mid, o); donguBaslat(); }
   if (o.bitti2 || o.T !== T || o.bot !== bot) return gonder(ws, { k: 'iptal' }), ws.close();
   let oy = o.oy[p.p];
   if (T === 1) {
