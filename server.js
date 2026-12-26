@@ -97,6 +97,7 @@ function biletCoz(tk) {
     if (!R6.slice(0, p.m * 2).includes(p.p) || !(Number.isInteger(p.s) && p.s >= 0 && p.s < p.m)) return null;
     if (p.bot === 1) { const n = p.n | 0; if (!(n >= 1 && n <= p.m) || R6.indexOf(p.p) >= n) return null; }
   } else if (p.p !== 'a' && p.p !== 'b') return null;
+  if (!p.m && p.bot === 1 && p.p !== 'a') return null;   // 1v1 bot maçı: insan hep 'a'
   p.dm = (!p.m && ['kafa', 'buz', 'hiz'].includes(p.dm)) ? p.dm : '';   // etkinlik modu (yalnızca 1v1)
   p.ko = (typeof p.ko === 'string' && /^[a-z0-9_]{1,24}$/.test(p.ko)) ? p.ko : '';   // karakter kimliği (yoksa standart)
   return p;
@@ -126,7 +127,7 @@ function yeniOda(id, T, bot, botRenk, insan) {
     botTohum: Math.random() * 100, bs: {}
   };
   for (const renk of ['mavi', 'kirmizi']) for (let s = 0; s < T; s++) { const d = yeniDisk(baslangic(G, T, renk, s), G.dr); o.dk[renk].push(d); o.liste.push([d, renk]); }
-  o.roller = T === 1 ? ['a', 'b'] : (o.bot ? R6.slice(0, o.insan) : R6.slice(0, T * 2));
+  o.roller = T === 1 ? (o.bot ? ['a'] : ['a', 'b']) : (o.bot ? R6.slice(0, o.insan) : R6.slice(0, T * 2));
   return o;
 }
 const zaman = o => Math.round(o.tick * STEP * 10) / 10;
@@ -564,7 +565,7 @@ function goruntu(o) {
 /* ---------------- Maç yaşam döngüsü ---------------- */
 const rolOf = (o, renk) => (o.oy.a && o.oy.a.renk === renk) ? 'a' : 'b';
 const digerRol = r => r === 'a' ? 'b' : 'a';
-const renkOf = (o, rol) => o.oy[rol] ? o.oy[rol].renk : null;
+const renkOf = (o, rol) => o.oy[rol] ? o.oy[rol].renk : (o.bot && rol === 'b' ? o.botRenk : null);   // 1v1 bot: 'b' = bot
 
 function odaKapat(o, gecikme) {
   o.bitti2 = true;
@@ -720,10 +721,10 @@ const wss = new WebSocketServer({ server, maxPayload: 2048, perMessageDeflate: f
 const EMOJI_ID = /^[a-z0-9_]{1,24}$/;
 
 function odayaAl(ws, p) {
-  const T = (p.m === 2 || p.m === 3) ? p.m : 1, bot = T > 1 && p.bot === 1;
+  const T = (p.m === 2 || p.m === 3) ? p.m : 1, bot = p.bot === 1;
   if (bitenler.has(p.mid)) return gonder(ws, { k: 'iptal' }), ws.close();
   let o = odalar.get(p.mid);
-  if (!o) { o = yeniOda(p.mid, T, bot, p.r === 'mavi' ? 'kirmizi' : 'mavi', bot ? (p.n | 0) : T); o.dm = p.dm; o.test = p.mid.startsWith('yt-'); if (o.dm === 'buz') o.top.surtunme = BUZ_SURTUNME; odalar.set(p.mid, o); donguBaslat(); }
+  if (!o) { o = yeniOda(p.mid, T, bot, p.r === 'mavi' ? 'kirmizi' : 'mavi', bot ? (p.n | 0) : T); o.dm = p.dm; o.test = p.mid.startsWith('yt-'); if (bot && o.dm === 'kafa') for (const d of o.dk[o.botRenk]) d.r = o.G.dr * KAFA_CARPAN; if (o.dm === 'buz') o.top.surtunme = BUZ_SURTUNME; odalar.set(p.mid, o); donguBaslat(); }
   if (o.bitti2 || o.T !== T || o.bot !== bot) return gonder(ws, { k: 'iptal' }), ws.close();
   let oy = o.oy[p.p];
   if (T === 1) {
