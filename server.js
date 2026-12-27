@@ -34,6 +34,107 @@ if (!HF_URL) console.warn('[UYARI] HF_URL tanımlı değil: maç sonuçları Hug
 
 /* ---------------- Oyun sabitleri (oyun.html ile aynı olmalı) ---------------- */
 const STEP = 1000 / 60;
+/* ===== NOXBALL FİZİĞİ (joystick + şut + güçlü şut + koşu) — index.html ve render-server.js içinde AYNIDIR ===== */
+const NF = (function () {
+    const R = 16.5, BR = 10.5, A = { hiz: 0.36, sonum: 0.89, kosu: 1.5, sut: 6.2, guclu: 11, bekleme: 300, tavan: 14 };
+    const kis = (v, a, b) => v < a ? a : v > b ? b : v;
+    function hazirla(d) { if (d.nefes === undefined) { d.nefes = 1; d.bek = 0; d.sb = 0; d.bas = false; } if (!d.gir) d.gir = { x: 0, y: 0, b: 0 }; return d; }
+    function carp(a, b, ka, kb, e) {   // a-b daire çarpışması (ka, kb: ters kütle)
+        const dx = b.x - a.x, dy = b.y - a.y, m = Math.hypot(dx, dy), mn = a.r + b.r;
+        if (m >= mn) return false;
+        const nx = m > 1e-4 ? dx / m : 0, ny = m > 1e-4 ? dy / m : 1, t = ka + kb, ic = mn - m;
+        a.x -= nx * ic * ka / t; a.y -= ny * ic * ka / t; b.x += nx * ic * kb / t; b.y += ny * ic * kb / t;
+        const v = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+        if (v < 0) { const j = -(1 + e) * v / t; a.vx -= nx * j * ka; a.vy -= ny * j * ka; b.vx += nx * j * kb; b.vy += ny * j * kb; }
+        return true;
+    }
+    const direkler = G => [{ x: G.kSol, y: G.ust }, { x: G.kSag, y: G.ust }, { x: G.kSol, y: G.alt }, { x: G.kSag, y: G.alt }];
+    function diskAdim(d, G, dm, k) {
+        const g = d.gir; let jx = g.x, jy = g.y; const m = Math.hypot(jx, jy); if (m > 1) { jx /= m; jy /= m; }
+        const kos = (g.b & 4) && d.nefes > 0.02 && m > 0.15; d.kosuyor = !!kos;
+        d.nefes = kos ? Math.max(0, d.nefes - 1 / 140) : Math.min(1, d.nefes + ((g.b & 4) ? 0 : 1 / 300));
+        const buz = dm === 'buz', a = A.hiz * ((d.C && d.C.hiz) || 1) * k * (kos ? A.kosu : 1) * ((g.b & 1) ? 0.75 : 1) * (buz ? 0.42 : 1), s = buz ? 0.955 : A.sonum;
+        d.vx = (d.vx + jx * a) * s; d.vy = (d.vy + jy * a) * s;
+        d.x += d.vx; d.y += d.vy;
+        const p = 12;   // oyuncu çizginin biraz dışına çıkabilir
+        if (d.x < G.sol - p) { d.x = G.sol - p; d.vx = 0; } if (d.x > G.sag + p) { d.x = G.sag + p; d.vx = 0; }
+        if (d.y < G.ust - p) { d.y = G.ust - p; d.vy = 0; } if (d.y > G.alt + p) { d.y = G.alt + p; d.vy = 0; }
+    }
+    function santraKisit(S, d) {   // santra: topa ilk dokunuşa kadar rakip kendi yarısında ve çemberin dışında
+        const G = S.G, mavi = d.renk === 'mavi';
+        if (mavi) { if (d.y < G.mid + d.r) d.y = G.mid + d.r; } else if (d.y > G.mid - d.r) d.y = G.mid - d.r;
+        const dx = d.x - G.cx, dy = d.y - G.mid, m = Math.hypot(dx, dy), mn = 60 * G.f + d.r;
+        if (m < mn) { const nx = m > 1e-4 ? dx / m : 0, ny = m > 1e-4 ? dy / m : (mavi ? 1 : -1); d.x = G.cx + nx * mn; d.y = G.mid + ny * mn; }
+    }
+    function vurus(S, d, sonuc) {
+        if (d.sb > 0) d.sb--; if (d.bek > 0) d.bek--;
+        const b = d.gir.b & 3, t = S.top;
+        if (!b) { d.bas = false; return; }
+        const dx = t.x - d.x, dy = t.y - d.y, m = Math.hypot(dx, dy);
+        if (m > d.r + t.r + 6 || d.sb > 0 || d.bas || m < 1e-4) return;
+        const guclu = (b & 2) && d.bek <= 0; if (!guclu && !(b & 1)) return;
+        const k = (guclu ? A.guclu : A.sut) * ((d.C && d.C.sut) || 1) * Math.sqrt(Math.sqrt(S.G.f));
+        t.vx = t.vx * 0.3 + dx / m * k; t.vy = t.vy * 0.3 + dy / m * k;
+        d.sb = 14; d.bas = true; if (guclu) d.bek = A.bekleme;
+        sonuc.vur = d.renk; sonuc.dokunan = d.renk;
+    }
+    /* S: { G, top:{x,y,vx,vy,r,aci,surtunme}, D:[diskler], dm, santra:''|'mavi'|'kirmizi', donuk (geri sayım) } */
+    function adim(S) {
+        const G = S.G, t = S.top, k = Math.sqrt(G.f), sonuc = { gol: '', vur: '', dokunan: '', direk: false };
+        for (const d of S.D) { hazirla(d); diskAdim(d, G, S.dm, k); if (S.santra && d.renk !== S.santra) santraKisit(S, d); }
+        for (let i = 0; i < S.D.length; i++) for (let j = i + 1; j < S.D.length; j++) carp(S.D[i], S.D[j], 0.5, 0.5, 0.25);
+        const dr = 5 * G.f;
+        for (const p of direkler(G)) for (const d of S.D) carp({ x: p.x, y: p.y, vx: 0, vy: 0, r: dr }, d, 0, 1, 0.3);
+        if (S.donuk) return sonuc;
+        for (const d of S.D) if (carp(d, t, 0.5, 1.6, 0.25)) sonuc.dokunan = d.renk;
+        for (const d of S.D) vurus(S, d, sonuc);
+        const h = Math.hypot(t.vx, t.vy); if (h > A.tavan) { t.vx *= A.tavan / h; t.vy *= A.tavan / h; }
+        t.x += t.vx; t.y += t.vy; t.aci += (t.vx + t.vy) * 0.035;
+        t.vx *= t.surtunme; t.vy *= t.surtunme;
+        if (Math.abs(t.vx) < 0.04) t.vx = 0; if (Math.abs(t.vy) < 0.04) t.vy = 0;
+        for (const p of direkler(G)) { const v = Math.hypot(t.vx, t.vy); if (carp({ x: p.x, y: p.y, vx: 0, vy: 0, r: dr }, t, 0, 1, 0.75) && v > 1) sonuc.direk = true; }
+        const E = 0.78, KR = 30, agiz = t.x > G.kSol && t.x < G.kSag;
+        if (!agiz && (t.y < G.ust + KR || t.y > G.alt - KR) && (t.x < G.sol + KR || t.x > G.sag - KR)) {   // yuvarlak köşe
+            const cx = t.x < G.cx ? G.sol + KR : G.sag - KR, cy = t.y < G.mid ? G.ust + KR : G.alt - KR, dx = t.x - cx, dy = t.y - cy, m = Math.hypot(dx, dy), mx = KR - t.r;
+            if (m > mx) { const nx = dx / m, ny = dy / m; t.x = cx + nx * mx; t.y = cy + ny * mx; const n = t.vx * nx + t.vy * ny; if (n > 0) { t.vx -= (1 + E) * n * nx; t.vy -= (1 + E) * n * ny; } }
+        } else {
+            if (t.x - t.r < G.sol) { t.x = G.sol + t.r; t.vx = Math.abs(t.vx) * E; }
+            else if (t.x + t.r > G.sag) { t.x = G.sag - t.r; t.vx = -Math.abs(t.vx) * E; }
+            if (agiz) {
+                if (t.y + t.r < G.ust) sonuc.gol = 'mavi'; else if (t.y - t.r > G.alt) sonuc.gol = 'kirmizi';
+                const ag = 24 * G.f - t.r; if (t.y < G.ust - ag) { t.y = G.ust - ag; t.vy = 0; } if (t.y > G.alt + ag) { t.y = G.alt + ag; t.vy = 0; }
+            } else {
+                if (t.y - t.r < G.ust) { t.y = G.ust + t.r; t.vy = Math.abs(t.vy) * E; }
+                else if (t.y + t.r > G.alt) { t.y = G.alt - t.r; t.vy = -Math.abs(t.vy) * E; }
+            }
+        }
+        return sonuc;
+    }
+    /* Bot: takımın topa en yakını hücum eder, diğerleri mevzi tutar. seviye: {hiz, gec, hata, sut} */
+    function bot(S, renk, diskler, seviye) {
+        const G = S.G, t = S.top, yon = renk === 'mavi' ? -1 : 1, kendi = renk === 'mavi' ? G.alt : G.ust, rakip = renk === 'mavi' ? G.ust : G.alt;
+        const hx = t.x + t.vx * (14 - seviye.gec), hy = t.y + t.vy * (14 - seviye.gec);
+        let yakin = null, en = 1e9; for (const d of diskler) { const m = Math.hypot(d.x - hx, d.y - hy); if (m < en) { en = m; yakin = d; } }
+        let sira = 0;
+        for (const d of diskler) {
+            hazirla(d);
+            const git = (x, y, guc) => { const dx = x - d.x, dy = y - d.y, m = Math.hypot(dx, dy), k = Math.min(1, m / 22) * guc * seviye.hiz; d.gir.x = m > 1 ? dx / m * k : 0; d.gir.y = m > 1 ? dy / m * k : 0; return m; };
+            let b = 0, m;
+            if (d === yakin) {
+                const ax = G.cx + seviye.hata * Math.sin((d.x + d.y) / 90) - hx, ay = rakip - hy, am = Math.hypot(ax, ay) || 1;
+                const geride = (d.y - t.y) * yon < 6;   // top ile kendi rakip kalesi arasında doğru tarafta mı
+                if (geride) m = git(hx - ax / am * (d.r + t.r - 4), hy - ay / am * (d.r + t.r - 4), 1);
+                else m = git(t.x + (d.x < t.x ? -1 : 1) * 40, t.y - yon * 34, 1);
+                if (m > 110 && d.nefes > 0.4 && seviye.kos) b |= 4;
+                const dx = t.x - d.x, dy = t.y - d.y, u = Math.hypot(dx, dy);
+                if (u < d.r + t.r + 6 && dy * yon > u * 0.35) { b |= 1; if (seviye.guclu && Math.abs(t.y - rakip) < (G.alt - G.ust) * 0.55) b |= 2; }
+            } else if (sira++ === 0) git(G.cx + (t.x - G.cx) * 0.5, kendi + yon * (55 + Math.max(0, (t.y - kendi) * yon) * 0.2), 0.95);   // kaleci
+            else git(G.cx + (t.x < G.cx ? 80 : -80) * G.f, t.y - yon * 70, 0.9);   // destek
+            d.gir.b = b;
+        }
+    }
+    return { R: R, BR: BR, AYAR: A, adim: adim, bot: bot, hazirla: hazirla };
+})();
 const KOSE_R = 30, DIREK_R = 5;
 const SEKME = 0.94;
 const MAX_TOP_HIZI = 17;
@@ -77,7 +178,7 @@ const DK = { 1: 1, 2: 1.05, 3: 1.1 };       // disk / top katsayısı
 const KH = { 1: 70, 2: 96, 3: 116 };        // kale yarı genişliği (dünya birimi)
 function geo(T) {
   const f = ZH[T], dk = DK[T], w = 320 * ZW[T], h = 530 * f, cx = 40 + w / 2;
-  return { f, dk, dr: 24 * dk, br: 14 * dk, direk: DIREK_R * f, sol: 40, ust: 35, w, h, sag: 40 + w, alt: 35 + h, mid: 35 + h / 2, cx, kSol: cx - KH[T], kSag: cx + KH[T] };
+  return { f, dk, dr: NF.R * dk, br: NF.BR * dk, direk: DIREK_R * f, sol: 40, ust: 35, w, h, sag: 40 + w, alt: 35 + h, mid: 35 + h / 2, cx, kSol: cx - KH[T], kSag: cx + KH[T] };
 }
 const GEO = { 1: geo(1), 2: geo(2), 3: geo(3) };
 const R6 = ['a', 'b', 'c', 'd', 'e', 'f'];
@@ -277,7 +378,7 @@ function santraSifirla(o) {
   t.x = G.cx; t.y = G.mid; t.vx = 0; t.vy = 0;
   for (const renk of ['mavi', 'kirmizi']) o.dk[renk].forEach((d, s) => {
     const p = baslangic(G, o.T, renk, s);
-    Object.assign(d, { x: p.x, y: p.y, hedefX: p.x, hedefY: p.y, vx: 0, vy: 0, ox0: p.x, oy0: p.y });
+    Object.assign(d, { x: p.x, y: p.y, hedefX: p.x, hedefY: p.y, vx: 0, vy: 0, ox0: p.x, oy0: p.y, nefes: 1, bek: 0, sb: 0, bas: false });
   });
   o.sonVuran = 'mavi'; o.bs = {}; o.bg = []; o.gorTop = null;
 }
@@ -443,12 +544,16 @@ function botTakim(o, renk, slotlar, insanlar) {
     }
   });
 }
+const BOT_SEVIYE = { hiz: 0.9, gec: 6, hata: 45, kos: true, guclu: true };
 function botAdim(o) {
-  const tp = o.top, bg = o.bg || (o.bg = []);                                              // topun son BOT_GECIKME adım önceki durumu botun gördüğü top
-  bg.push({ x: tp.x, y: tp.y, vx: tp.vx, vy: tp.vy }); if (bg.length > BOT_GECIKME + 2) bg.shift();
-  o.gorTop = bg[Math.max(0, bg.length - 1 - BOT_GECIKME)];
-  botTakim(o, o.botRenk, Array.from({ length: o.T }, (_, i) => i), null);                  // rakip takımın tamamı bot
-  if (o.insan < o.T) { const ir = o.botRenk === 'mavi' ? 'kirmizi' : 'mavi'; botTakim(o, ir, Array.from({ length: o.T - o.insan }, (_, i) => o.insan + i), Array.from({ length: o.insan }, (_, i) => o.dk[ir][i])); }   // insan takımında boş kalan yerler
+  const S = durum(o), takim = renk => S.D.filter(d => d.renk === renk);
+  if (o.tick % 3 !== 0) return;                                   // karar ~20 Hz (insana yakın tepki)
+  NF.bot(S, o.botRenk, takim(o.botRenk), BOT_SEVIYE);
+  if (o.insan < o.T) {   // insan takımında boş kalan yerler
+    const ir = o.botRenk === 'mavi' ? 'kirmizi' : 'mavi', tk = takim(ir), eski = tk.slice(0, o.insan).map(d => Object.assign({}, d.gir));
+    NF.bot(S, ir, tk, BOT_SEVIYE);
+    eski.forEach((g, i) => { tk[i].gir = g; });
+  }
 }
 
 // 8 SANİYE KURALI: top bir takımın yarı sahasında 8 sn'den fazla kalırsa rakibe +1 gol (istemci 5. saniyede o takımı uyarır).
@@ -460,9 +565,13 @@ function yarimKontrol(o) {
   else if (s && ++o.yTick >= YARIM_CEZA) golBaslat(o, s === 'mavi' ? 'kirmizi' : 'mavi', true);
 }
 
+function durum(o) {   // oda -> fizik durumu
+  return { G: o.G, top: o.top, D: o.liste.map(x => { x[0].renk = x[1]; return NF.hazirla(x[0]); }), dm: o.dm, santra: o.santra };
+}
+function izle(o) { for (const [d] of o.liste) { d.hedefX = d.x; d.hedefY = d.y; } }
 function adim(o) {
   const t = o.top, G = o.G;
-  if (o.sayac > 0) { o.sayac--; diskleriHareket(o); return; }
+  if (o.sayac > 0) { o.sayac--; const S = durum(o); S.donuk = true; NF.adim(S); izle(o); return; }
 
   if (o.gol.aktif) {
     o.gol.z--;
@@ -487,38 +596,13 @@ function adim(o) {
     yayin(o, { k: 'alt' });
   }
   if (o.bot) botAdim(o);
-  diskleriHareket(o);
-
-  const gh = Math.sqrt(t.vx * t.vx + t.vy * t.vy);
-  if (gh > TOP_TAVAN) { t.vx = (t.vx / gh) * TOP_TAVAN; t.vy = (t.vy / gh) * TOP_TAVAN; }
-  t.x += t.vx; t.y += t.vy;
-  t.aci += (t.vx + t.vy) * 0.035;
-  t.vx *= t.surtunme; t.vy *= t.surtunme;
-  if (Math.abs(t.vx) < 0.05) t.vx = 0;
-  if (Math.abs(t.vy) < 0.05) t.vy = 0;
-
-  direkCarpismasi(o, G.kSol, G.ust); direkCarpismasi(o, G.kSag, G.ust);
-  direkCarpismasi(o, G.kSol, G.alt); direkCarpismasi(o, G.kSag, G.alt);
-
-  if (t.x < G.sol + KOSE_R && t.y < G.ust + KOSE_R) koseCarpismasi(o, G.sol + KOSE_R, G.ust + KOSE_R);
-  else if (t.x > G.sag - KOSE_R && t.y < G.ust + KOSE_R) koseCarpismasi(o, G.sag - KOSE_R, G.ust + KOSE_R);
-  else if (t.x < G.sol + KOSE_R && t.y > G.alt - KOSE_R) koseCarpismasi(o, G.sol + KOSE_R, G.alt - KOSE_R);
-  else if (t.x > G.sag - KOSE_R && t.y > G.alt - KOSE_R) koseCarpismasi(o, G.sag - KOSE_R, G.alt - KOSE_R);
-  else {
-    if (t.x - t.r < G.sol) { t.x = G.sol + t.r; t.vx *= -SEKME; }
-    else if (t.x + t.r > G.sag) { t.x = G.sag - t.r; t.vx *= -SEKME; }
-
-    if (t.x > G.kSol && t.x < G.kSag) {
-      if (t.y + t.r < G.ust) golBaslat(o, 'mavi');
-    } else if (t.y - t.r < G.ust) { t.y = G.ust + t.r; t.vy *= -SEKME; }
-
-    if (t.x > G.kSol && t.x < G.kSag) {
-      if (t.y - t.r > G.alt) golBaslat(o, 'kirmizi');
-    } else if (t.y + t.r > G.alt) { t.y = G.alt - t.r; t.vy *= -SEKME; }
-  }
-  for (const [d, renk] of o.liste) carpismayiCoz(o, d, renk);
+  const sn = NF.adim(durum(o));
+  izle(o);
+  if (sn.dokunan) { o.sonVuran = sn.dokunan; if (o.santra) o.santra = ''; }
+  if (sn.vur) olay(o, 1);
+  if (sn.direk) olay(o, 2);
+  if (sn.gol) golBaslat(o, sn.gol);
   if (o.santra && o.tick - o.santraT > SANTRA_SURE) o.santra = '';
-  yarimKontrol(o);
 }
 
 // Anlık görüntü. 1v1: k:'s'   Takım: k:'s2'  (m ve r dizileri 2*T sayı: [x0,y0,x1,y1,...])
@@ -554,12 +638,14 @@ function goruntu(o) {
   const m = [], rk = [];
   for (const d of o.dk.mavi) m.push(r(d.x), r(d.y));
   for (const d of o.dk.kirmizi) rk.push(r(d.x), r(d.y));
+  const e = [];
+  for (const d of o.dk.mavi.concat(o.dk.kirmizi)) e.push(r(d.vx), r(d.vy), Math.round((d.nefes === undefined ? 1 : d.nefes) * 100), d.bek || 0);
   const now = Date.now();
   const q = o.santra === 'mavi' ? 1 : o.santra === 'kirmizi' ? 2 : 0, ys = o.ySide === 'mavi' ? 1 : o.ySide === 'kirmizi' ? 2 : 0;
   const anahtar = b.join() + '|' + m.join() + '|' + rk.join() + '|' + g + v + '|' + Math.ceil(o.sayac / 60) + '|' + q + ys + '|' + Math.ceil(o.mt / 60) + o.altin;
   if (g === 0 && !durumDegisti && anahtar === o.sSonAnahtar && now - o.sSonZaman < 250) return;   // hiçbir şey kıpırdamıyor: bant genişliği harcama
   o.sSonAnahtar = anahtar; o.sSonZaman = now; o.sSonG = g; o.sSonV = v;
-  yayin(o, { k: o.v2 ? 's2' : 's', t: zaman(o), b: b, m: m, r: rk, g: g, z: o.gol.z, v: v, c: o.sayac, q: q, ys: ys, yt: o.yTick, mt: Math.ceil(o.mt / 60), al: o.altin ? 1 : 0 }, true);
+  yayin(o, { k: o.v2 ? 's2' : 's', t: zaman(o), b: b, m: m, r: rk, e: e, g: g, z: o.gol.z, v: v, c: o.sayac, q: q, ys: ys, yt: o.yTick, mt: Math.ceil(o.mt / 60), al: o.altin ? 1 : 0 }, true);
 }
 
 /* ---------------- Maç yaşam döngüsü ---------------- */
@@ -710,7 +796,7 @@ const server = http.createServer((req, res) => {
   const yol = req.url.split('?')[0];
   if (yol === '/health' || yol === '/') {
     res.writeHead(200, Object.assign({ 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }, CORS));
-    return res.end(JSON.stringify({ ok: 1, v: '3.0', odalar: odalar.size, test: [...odalar.values()].filter(o => o.test).length, hz: olc.hz, yuk: olc.yuk, ram: Math.round(process.memoryUsage().rss / 1048576) }));
+    return res.end(JSON.stringify({ ok: 1, v: '4.0', odalar: odalar.size, test: [...odalar.values()].filter(o => o.test).length, hz: olc.hz, yuk: olc.yuk, ram: Math.round(process.memoryUsage().rss / 1048576) }));
   }
   res.writeHead(404, CORS); res.end();
 });
@@ -772,13 +858,12 @@ wss.on('connection', ws => {
     oy.gor = now;
     switch (m.k) {
       case 'pi': if (typeof m.t === 'number') gonder(ws, { k: 'po', t: m.t }); break;
-      case 'i': {
-        const x = +m.x, y = +m.y;
+      case 'i': {   // joystick (x,y: dünya yönü, -1..1) + tuşlar (b: 1 şut, 2 güçlü, 4 koşu)
+        let x = +m.x, y = +m.y;
         if (!isFinite(x) || !isFinite(y) || !o.basladi) return;
         if (typeof m.n === 'number') { if (m.n <= oy.gSeq && oy.gSeq - m.n < 50) return; oy.gSeq = m.n; }
-        const d = diskOf(o, oy), r = d.r, G = o.G;
-        d.hedefX = kisitla(x, G.sol + r, G.sag - r);
-        d.hedefY = oy.renk === 'mavi' ? kisitla(y, G.mid + r, G.alt - r) : kisitla(y, G.ust + r, G.mid - r);
+        const u = Math.hypot(x, y); if (u > 1) { x /= u; y /= u; }
+        diskOf(o, oy).gir = { x: x, y: y, b: (m.b | 0) & 7 };
         break;
       }
       case 'e': {                                                // emoji: diğer herkese ilet (takım modunda kimin gönderdiği de gider)
@@ -797,7 +882,7 @@ wss.on('connection', ws => {
   ws.on('close', () => {
     clearTimeout(zt);
     const oy = ws.oy;
-    if (oy && oy.ws === ws) { oy.ws = null; oy.bagli = false; oy.kopus = Date.now(); }
+    if (oy && oy.ws === ws) { oy.ws = null; oy.bagli = false; oy.kopus = Date.now(); if (ws.oda) diskOf(ws.oda, oy).gir = { x: 0, y: 0, b: 0 }; }
   });
   ws.on('error', () => {});
 });
