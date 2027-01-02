@@ -37,9 +37,9 @@ const STEP = 1000 / 60;
 /* ===== NOXBALL FİZİĞİ (joystick + şut + güçlü şut + koşu) — index.html ve render-server.js içinde AYNIDIR ===== */
 const NF = (function () {
     // HaxBall modeli: az ivme + az sürtünme (kayma/ağırlık hissi), top hafif, vuruş sabit itme ekler
-    const R = 15, BR = 9.5, A = { hiz: 0.085, vurHiz: 0.06, sonum: 0.96, sut: 4.6, guclu: 8, bekleme: 360, tavan: 14, atil: 3.8, atilBek: 150, xs: 13, xk: 1.2, sutTavan: 10.5, sert: 5.5, menzil: 4, sekme: 0.55 };
+    const R = 15, BR = 9.5, A = { azami: 2.12, takip: 0.55, atilSon: 0.955, sut: 5, guclu: 8, bekleme: 240, tavan: 14, atil: 4.4, atilBek: 120, xs: 13, xk: 1.2, sutTavan: 10.5, sert: 5.5, menzil: 6, sekme: 0.45, agir: 0.08, itis: 0.6, yumusak: 0.12, itisTavan: 3.6 };
     const kis = (v, a, b) => v < a ? a : v > b ? b : v;
-    const SIFIR = () => ({ sbek: 0, bek: 0, sp: false, o1: false, o2: false, u1: false, u2: false, xa: 0, xt: 0, kt: 0, ss: 0, k1p: 0, k2p: 0, up: 0, gw: 0, gs: 0 });
+    const SIFIR = () => ({ sbek: 0, bek: 0, sp: false, o1: false, o2: false, u1: false, u2: false, xa: 0, xt: 0, kt: 0, ss: 0, k1p: 0, k2p: 0, up: 0, gw: 0, gs: 0, t1: 0, t2: 0 });
     function hazirla(d) { if (d.sbek === undefined) Object.assign(d, SIFIR()); if (!d.gir) d.gir = { x: 0, y: 0, b: 0 }; return d; }
     function sifirla(d) { Object.assign(d, SIFIR()); d.gir = { x: 0, y: 0, b: 0 }; }
     function carp(a, b, ka, kb, e) {   // a-b daire çarpışması (ka, kb: ters kütle)
@@ -51,18 +51,42 @@ const NF = (function () {
         if (v < 0) { const j = -(1 + e) * v / t; a.vx -= nx * j * ka; a.vy -= ny * j * ka; b.vx += nx * j * kb; b.vy += ny * j * kb; }
         return true;
     }
+    /* oyuncu–top: top oyuncuyu neredeyse hiç itemez (A.agir). Durgun/yavaş topa dokununca top oyuncunun hızından biraz hızlı açılır (yapışmaz, koşu hızıyla orantılı);
+       sert gelen top ise oyuncuda yumuşar. Tuş basılıyken eski esneklik (0,25). */
+    function topCarp(d, t) {
+        const dx = t.x - d.x, dy = t.y - d.y, m = Math.hypot(dx, dy);
+        if (m >= d.r + t.r) return false;
+        const gel = m > 1e-4 ? -(t.vx * dx + t.vy * dy) / m : 0;   // topun KENDİ geliş hızı
+        const e = (d.gir.b & 3) ? 0.25 : A.itis - (A.itis - A.yumusak) * kis((gel - 1.5) / 3.5, 0, 1);
+        const once = Math.hypot(t.vx, t.vy), c = carp(d, t, A.agir, 1, e);
+        if (!(d.gir.b & 3)) { const h = Math.hypot(t.vx, t.vy), ust = Math.max(once, A.itisTavan); if (h > ust) { t.vx *= ust / h; t.vy *= ust / h; } }   // sprintle dokununca top sahanın öbür ucuna fırlamaz
+        return c;
+    }
+    function sikisma(S) {   // topu duvar/köşe/direk tuttuysa geri çekilen oyuncudur: iç içe geçme olmaz
+        const t = S.top;
+        for (const d of S.D) {
+            const dx = d.x - t.x, dy = d.y - t.y, m = Math.hypot(dx, dy), mn = d.r + t.r;
+            if (m >= mn - 0.01 || m < 1e-4) continue;
+            const nx = dx / m, ny = dy / m; d.x = t.x + nx * mn; d.y = t.y + ny * mn;
+            const v = d.vx * nx + d.vy * ny; if (v < 0) { d.vx -= v * nx; d.vy -= v * ny; }
+        }
+    }
     const direkler = G => [{ x: G.kSol, y: G.ust }, { x: G.kSag, y: G.ust }, { x: G.kSol, y: G.alt }, { x: G.kSag, y: G.alt }];
     function diskAdim(d, G, dm, k) {
         const g = d.gir; let jx = g.x, jy = g.y; const m = Math.hypot(jx, jy); if (m > 1) { jx /= m; jy /= m; }
-        const buz = dm === 'buz', ivme = ((g.b & 3) ? A.vurHiz : A.hiz) * ((d.C && d.C.hiz) || 1) * k * (buz ? 0.5 : 1), s = buz ? 0.985 : A.sonum;
+        const buz = dm === 'buz', guc = (d.C && d.C.hiz) || 1, V = A.azami * guc * k;
         if (d.sbek > 0) d.sbek--;
         if ((g.b & 4) && !d.sp && d.sbek <= 0) {          // SPRINT: joystick yönüne (yoksa gidiş yönüne) ani atılış
             const v = Math.hypot(d.vx, d.vy), ax = m > 0.15 ? jx : v > 0.1 ? d.vx / v : 0, ay = m > 0.15 ? jy : v > 0.1 ? d.vy / v : 0, u = Math.hypot(ax, ay);
             if (u > 0) { const gu = A.atil * Math.sqrt((d.C && d.C.hiz) || 1); d.vx += ax / u * gu; d.vy += ay / u * gu; d.sbek = A.atilBek; d.ss = 30; }
         }
         d.sp = !!(g.b & 4);
-        d.vx += jx * ivme; d.vy += jy * ivme;
-        d.x += d.vx; d.y += d.vy; d.vx *= s; d.vy *= s;
+        if (buz) { d.vx += jx * 0.042 * guc * k; d.vy += jy * 0.042 * guc * k; d.x += d.vx; d.y += d.vy; d.vx *= 0.985; d.vy *= 0.985; }   // yalnız buz etkinliğinde kayma var
+        else {
+            if (Math.hypot(d.vx, d.vy) > V + 0.25) { d.vx = d.vx * A.atilSon + jx * 0.1; d.vy = d.vy * A.atilSon + jy * 0.1; }   // sprint atılışı / sert itilme: hızla normale döner
+            else { d.vx += (jx * V - d.vx) * A.takip; d.vy += (jy * V - d.vy) * A.takip; if (Math.abs(d.vx) < 0.02) d.vx = 0; if (Math.abs(d.vy) < 0.02) d.vy = 0; }   // sürtünme/kayma yok: joystick ne derse o
+            d.x += d.vx; d.y += d.vy;
+        }
         const p = 12;   // oyuncu çizginin biraz dışına çıkabilir
         if (d.x < G.sol - p) { d.x = G.sol - p; d.vx = 0; } if (d.x > G.sag + p) { d.x = G.sag + p; d.vx = 0; }
         if (d.y < G.ust - p) { d.y = G.ust - p; d.vy = 0; } if (d.y > G.alt + p) { d.y = G.alt + p; d.vy = 0; }
@@ -82,6 +106,7 @@ const NF = (function () {
         // XK: SPRINT + KICK ya da SPRINT + POWERKICK → normalden biraz hızlı şut.
         // XS (karşı vuruş): SPRINT + KICK + POWERKICK; top SERT geliyorsa sprintsiz KICK + POWERKICK yeter. Bir tuş basılı tutulabilir, öteki anında basılmalı (~0,4 sn).
         d.k1p = yeni1 ? 24 : d.k1p > 0 ? d.k1p - 1 : 0; d.k2p = yeni2 ? 24 : d.k2p > 0 ? d.k2p - 1 : 0;
+        d.t1 = yeni1 ? 12 : d.t1 > 0 ? d.t1 - 1 : 0; d.t2 = yeni2 ? 12 : d.t2 > 0 ? d.t2 - 1 : 0;   // kısa dokunuş 0,2 sn hatırlanır
         if (d.ss > 0) d.ss--;
         if (d.gw > 0) d.gw--;
         const xsOlur = !d.xsYok && d.gw > 0 && (d.ss > 0 || d.gs >= A.sert);
@@ -94,8 +119,8 @@ const NF = (function () {
         }
         if (!yakin) return;
         let guc = 0;
-        if (k2 && !d.u2 && d.bek <= 0) { guc = A.guclu; d.u2 = true; d.bek = A.bekleme; sonuc.guclu = true; }
-        else if (k1 && !d.u1) { guc = A.sut; d.u1 = true; }
+        if ((k2 || d.t2 > 0) && !d.u2 && d.bek <= 0) { guc = A.guclu; d.u2 = k2; d.t2 = 0; d.bek = A.bekleme; sonuc.guclu = true; }
+        else if ((k1 || d.t1 > 0) && !d.u1) { guc = A.sut; d.u1 = k1; d.t1 = 0; }
         if (!guc) return;
         if (xsOlur) d.up = 7;
         if (d.ss > 0) { guc *= A.xk; d.ss = 0; sonuc.xk = true; }   // XK: sprintten hemen sonra vuruş
@@ -116,14 +141,15 @@ const NF = (function () {
             if (m > 1e-4 && m <= d.r + t.r + 18) { const gel = -(t.vx * dx + t.vy * dy) / m; if (gel >= 2.2) { d.gw = 9; d.gs = Math.min(15.75, Math.round(gel * 4) / 4); }
                 else if (Math.hypot(t.vx, t.vy) < 0.6 && d.ss > 0 && (d.vx * dx + d.vy * dy) / m >= 2.5) { d.gw = 4; d.gs = 0; } }   // DURAN XS: duran topa sprintle dalış (gs 0)
         }
-        for (const d of S.D) if (carp(d, t, 0.5, 1, 0.25)) sonuc.dokunan = d.renk;
-        for (const d of S.D) vurus(S, d, sonuc);   // çarpışmadan sonra
+        for (let i = 0; i < S.D.length; i++) if (topCarp(S.D[i], t)) { sonuc.dokunan = S.D[i].renk; (sonuc.temas || (sonuc.temas = [])).push({ i: i, vur: false }); }
+        for (let i = 0; i < S.D.length; i++) { const d = S.D[i]; vurus(S, d, sonuc); if (d.kt === 30) (sonuc.temas || (sonuc.temas = [])).push({ i: i, vur: true }); }   // çarpışmadan sonra
         const h = Math.hypot(t.vx, t.vy); if (h > A.tavan) { t.vx *= A.tavan / h; t.vy *= A.tavan / h; }
         t.x += t.vx; t.y += t.vy; t.aci += (t.vx + t.vy) * 0.035;
+        const ix = t.x, iy = t.y;
         t.vx *= t.surtunme; t.vy *= t.surtunme;
         if (Math.abs(t.vx) < 0.01) t.vx = 0; if (Math.abs(t.vy) < 0.01) t.vy = 0;
         for (const p of direkler(G)) { const v = Math.hypot(t.vx, t.vy); if (carp({ x: p.x, y: p.y, vx: 0, vy: 0, r: dr }, t, 0, 1, 0.5) && v > 1) sonuc.direk = true; }
-        const E = G.sekme || A.sekme, KR = 30, agiz = t.x > G.kSol && t.x < G.kSag;
+        const E = G.sekme || A.sekme, KR = 22, agiz = t.x > G.kSol && t.x < G.kSag;
         if (!agiz && (t.y < G.ust + KR || t.y > G.alt - KR) && (t.x < G.sol + KR || t.x > G.sag - KR)) {   // yuvarlak köşe
             const cx = t.x < G.cx ? G.sol + KR : G.sag - KR, cy = t.y < G.mid ? G.ust + KR : G.alt - KR, dx = t.x - cx, dy = t.y - cy, m = Math.hypot(dx, dy), mx = KR - t.r;
             if (m > mx) { const nx = dx / m, ny = dy / m; t.x = cx + nx * mx; t.y = cy + ny * mx; const n = t.vx * nx + t.vy * ny; if (n > 0) { t.vx -= (1 + E) * n * nx; t.vy -= (1 + E) * n * ny; } }
@@ -132,13 +158,43 @@ const NF = (function () {
             else if (t.x + t.r > G.sag) { t.x = G.sag - t.r; t.vx = -Math.abs(t.vx) * E; }
             if (agiz) {
                 if (t.y + t.r < G.ust) sonuc.gol = 'mavi'; else if (t.y - t.r > G.alt) sonuc.gol = 'kirmizi';
-                const ag = 24 * G.f - t.r; if (t.y < G.ust - ag) { t.y = G.ust - ag; t.vy = 0; } if (t.y > G.alt + ag) { t.y = G.alt + ag; t.vy = 0; }
+                file(t, G);
             } else {
                 if (t.y - t.r < G.ust) { t.y = G.ust + t.r; t.vy = Math.abs(t.vy) * E; }
                 else if (t.y + t.r > G.alt) { t.y = G.alt - t.r; t.vy = -Math.abs(t.vy) * E; }
             }
         }
+        if (Math.abs(t.x - ix) + Math.abs(t.y - iy) > 0.001) sikisma(S);
         return sonuc;
+    }
+    /* GOL / ASİST: L = son temaslar (oyuncu sırası: önce mavi takım, sonra kırmızı), k = maç adımı */
+    function golKaydi(L, temas, k) {
+        for (const x of temas || []) {
+            const s = L[L.length - 1];
+            if (s && s.i === x.i) { s.k = k; if (x.vur) s.vur = true; }
+            else { L.push({ i: x.i, vur: x.vur, k: k, k0: k }); if (L.length > 8) L.shift(); }
+        }
+    }
+    function golBul(L, T, golRenk) {   // g: golü atan, a: asist (-1 yok), kk: kendi kalesine
+        const bizim = i => (i < T) === (golRenk === 'mavi');
+        let j = L.length - 1;
+        if (j < 0) return { g: -1, a: -1, kk: 0 };
+        if (!bizim(L[j].i)) {   // son dokunan golü yiyen takım: az önceki hücum vuruşundan sekme mi, kendi kalesine mi?
+            let h = j - 1; while (h >= 0 && !bizim(L[h].i)) h--;
+            if (!L[j].vur && h >= 0 && L[j].k - L[h].k <= 240) j = h; else return { g: L[j].i, a: -1, kk: 1 };
+        }
+        const g = L[j].i; let a = -1;
+        for (let h = j - 1; h >= 0; h--) {
+            if (L[h].i === g) continue;
+            if (bizim(L[h].i) && L[j].k0 - L[h].k <= 480) a = L[h].i;   // pas en fazla 8 sn önce, araya rakip girmeden
+            break;
+        }
+        return { g: g, a: a, kk: 0 };
+    }
+    function file(t, G) {   // kale ağı: topu yumuşakça karşılar (HaxBall ağı gibi çok az geri verir)
+        const ag = 24 * G.f - t.r;
+        if (t.y < G.ust - ag) { t.y = G.ust - ag; t.vy = Math.abs(t.vy) * 0.15; t.vx *= 0.7; } else if (t.y > G.alt + ag) { t.y = G.alt + ag; t.vy = -Math.abs(t.vy) * 0.15; t.vx *= 0.7; }
+        if (t.y < G.ust - t.r || t.y > G.alt + t.r) { if (t.x < G.kSol + t.r) { t.x = G.kSol + t.r; t.vx = Math.abs(t.vx) * 0.15; } else if (t.x > G.kSag - t.r) { t.x = G.kSag - t.r; t.vx = -Math.abs(t.vx) * 0.15; } }
     }
     /* Bot: takımın topa en yakını hücum eder, diğerleri mevzi tutar. seviye: {hiz, gec, hata, sut} */
     function bot(S, renk, diskler, seviye) {
@@ -149,7 +205,7 @@ const NF = (function () {
         let sira = 0;
         for (const d of diskler) {
             hazirla(d);
-            const git = (x, y, guc) => { const dx = x - d.x - d.vx * 14, dy = y - d.y - d.vy * 14, m = Math.hypot(dx, dy), k = Math.min(1, m / 14) * guc * seviye.hiz; d.gir.x = m > 1 ? dx / m * k : 0; d.gir.y = m > 1 ? dy / m * k : 0; return Math.hypot(x - d.x, y - d.y); };
+            const git = (x, y, guc) => { const dx = x - d.x - d.vx * 2, dy = y - d.y - d.vy * 2, m = Math.hypot(dx, dy), k = Math.min(1, m / 14) * guc * seviye.hiz; d.gir.x = m > 1 ? dx / m * k : 0; d.gir.y = m > 1 ? dy / m * k : 0; return Math.hypot(x - d.x, y - d.y); };
             let b = 0, m;
             if (d === yakin) {
                 const ax = G.cx + seviye.hata * Math.sin((d.x + d.y) / 90) - hx, ay = rakip - hy, am = Math.hypot(ax, ay) || 1;
@@ -158,10 +214,10 @@ const NF = (function () {
                 const geride = (d.y - t.y) * yon < 6;   // top ile kendi rakip kalesi arasında doğru tarafta mı
                 if (sikisti) m = git(t.x, t.y, 1);
                 else if (geride) m = git(hx - ax / am * (d.r + t.r - 4), hy - ay / am * (d.r + t.r - 4), 1);
-                else m = git(t.x + (d.x < t.x ? -1 : 1) * 40, t.y - yon * 34, 1);
+                else { const yan = d.x < t.x ? -1 : 1, hizada = Math.abs(d.x - t.x) < d.r + t.r + 12; m = git(t.x + yan * 56, hizada ? d.y : t.y - yon * 46, 1); }   // topun arkasına GENİŞ dolan: değip kendi kalesine sürmesin
                 if (m > 90 && d.sbek <= 0 && !d.sp && seviye.kos) b |= 4;
                 const dx = t.x - d.x, dy = t.y - d.y, u = Math.hypot(dx, dy);
-                if (!d.u1 && u < d.r + t.r + A.menzil && (sikisti || dy * yon > u * 0.45)) { b |= 1; if (seviye.guclu && Math.abs(t.y - rakip) < (G.alt - G.ust) * 0.55) b |= 2; }
+                if (!d.u1 && u < d.r + t.r + A.menzil && (sikisti || dy * yon > u * 0.45)) { b |= 1; if (seviye.guclu && Math.abs(t.y - rakip) < (G.alt - G.ust) * 0.42) b |= 2; }
                 if (!d.xsYok && d.sbek <= 0 && !d.sp && u < d.r + t.r + 34 && u > 1e-4 && -(t.vx * dx + t.vy * dy) / u >= 2.2 && dy * yon > 0) b = 7;   // XS: sprint + şut + güçlü şut
             } else {
                 const n = sira++, yan = t.x < G.cx ? 1 : -1, ileri = y => Math.max(G.ust + 40, Math.min(G.alt - 40, y));
@@ -172,7 +228,7 @@ const NF = (function () {
             d.gir.b = b;   // bas sonrası tuşu bırakır
         }
     }
-    return { R: R, BR: BR, AYAR: A, adim: adim, bot: bot, hazirla: hazirla, sifirla: sifirla };
+    return { R: R, BR: BR, AYAR: A, diskAdim: diskAdim, santraKisit: santraKisit, file: file, golKaydi: golKaydi, golBul: golBul, adim: adim, bot: bot, hazirla: hazirla, sifirla: sifirla };
 })();
 const KOSE_R = 30, DIREK_R = 5;
 const SEKME = 0.94;
@@ -200,7 +256,7 @@ const KSTAT = { c1: [60, 36, 44], c2: [54, 34, 52], c3: [40, 58, 42], c4: [64, 3
                 s1: [76, 64, 75] };
 const KSTAT_HIZ_TAVAN = 14;   // 1v1 ölçeğinde bir adımda (1/60 sn) disk en fazla bu kadar yol alır (hız 50 iken); büyük sahada sqrt(f) ile artar
 function statC(ko) {
-  const s = KSTAT[ko] || [50, 50, 50], m = v => 0.88 + v * 0.0024, hz = m(s[1]);
+  const s = KSTAT[ko] || [50, 50, 50], m = v => 0.88 + v * 0.0024, hz = 0.94 + s[1] * 0.0012;
   return { boy: m(s[0]), hiz: hz, sut: m(s[2]), k: 0.35 * hz, tavan: KSTAT_HIZ_TAVAN * hz };
 }
 const STAT_STD = statC('');
@@ -210,16 +266,16 @@ const KAFA_CARPAN = 1.55, BUZ_SURTUNME = 0.998, BUZ_KAYMA = 0.88;
 
 // Takım modları geometrisi. oyun.html'deki TAKIM_FW / TAKIM_FH / TAKIM_DK / TAKIM_GK ile AYNI olmalı.
 // Saha 320*ZW x 530*ZH dünya birimidir: DİKEY neredeyse 1v1 gibi (top yetişir), YATAY biraz geniş. İstemcide dikey kamera yoktur, yatay kamera yumuşaktır.
-//   2v2: saha 300x460 | 3v3: saha 360x550 | 4v4: saha 420x640 | 1v1: saha 230x350. Hepsinde aynı disk ve top boyu.
-const ZW = { 1: 230, 2: 300, 3: 360, 4: 420 };       // saha genişliği (dünya birimi)
-const ZH = { 1: 350, 2: 460, 3: 550, 4: 640 };       // saha uzunluğu
-const ZF = { 1: 1, 2: 1.15, 3: 1.3, 4: 1.45 };       // çizgi / direk / santra ölçeği
+//   2v2: saha 300x460 | 3v3: saha 360x550 | 4v4: saha 480x740 | 1v1: saha 230x350. Hepsinde aynı disk ve top boyu.
+const ZW = { 1: 230, 2: 300, 3: 360, 4: 480 };       // saha genişliği (dünya birimi)
+const ZH = { 1: 350, 2: 460, 3: 550, 4: 740 };       // saha uzunluğu
+const ZF = { 1: 1, 2: 1.15, 3: 1.3, 4: 1.55 };       // çizgi / direk / santra ölçeği
 const DK = { 1: 1, 2: 1, 3: 1, 4: 1 };              // disk / top katsayısı
-const KH = { 1: 52, 2: 66, 3: 78, 4: 90 };          // kale yarı genişliği (dünya birimi)
+const KH = { 1: 52, 2: 66, 3: 78, 4: 102 };         // kale yarı genişliği (dünya birimi)
 function geo(T) {
   const f = ZF[T], dk = DK[T], bir = T === 1;                         // 1v1 sahası daha küçük (index.html SAHA/KALE ile AYNI)
   const sol = bir ? 85 : 40, ust = bir ? 125 : 35, w = bir ? 230 : ZW[T], h = bir ? 350 : ZH[T], cx = sol + w / 2, kh = bir ? 52 : KH[T];
-  return { f, dk, dr: NF.R * dk, br: NF.BR * dk, direk: DIREK_R * f, sol, ust, w, h, sag: sol + w, alt: ust + h, mid: ust + h / 2, cx, kSol: cx - kh, kSag: cx + kh, sekme: bir ? 0.82 : 0 };
+  return { f, dk, dr: NF.R * dk, br: NF.BR * dk, direk: DIREK_R * f, sol, ust, w, h, sag: sol + w, alt: ust + h, mid: ust + h / 2, cx, kSol: cx - kh, kSag: cx + kh, sekme: bir ? 0.5 : 0 };
 }
 const GEO = { 1: geo(1), 2: geo(2), 3: geo(3), 4: geo(4) };
 const R6 = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
@@ -264,7 +320,7 @@ function yeniOda(id, T, bot, botRenk, insan) {
     dk: { mavi: [], kirmizi: [] }, liste: [],
     gol: { aktif: false, kim: '', z: 0 },
     skorM: 0, skorK: 0, mt: MAC_SURE, altin: false, bitenKim: null, sonVuran: 'mavi', sayac: GERI_SAYIM, tick: 0,
-    santra: '', santraBek: '', santraT: 0, ySide: '', yTick: 0,
+    santra: Math.random() < 0.5 ? 'mavi' : 'kirmizi', santraBek: '', santraT: 0, ySide: '', yTick: 0,   // maç da santrayla başlar
     sSonAnahtar: '', sSonG: 0, sSonV: 0, sSonZaman: 0,
     botTohum: Math.random() * 100, bs: {}
   };
@@ -279,7 +335,7 @@ function yayin(o, obj, hizli) {
   for (const r of o.roller) {
     const oy = o.oy[r];
     if (!oy || !oy.ws || oy.ws.readyState !== 1) continue;
-    if (hizli && oy.ws.bufferedAmount > 16384) continue;     // hat tıkandı: eski görüntüyü biriktirme
+    if (hizli && oy.ws.bufferedAmount > 4096) continue;     // hat tıkandı: eski görüntüyü biriktirme
     try { oy.ws.send(s); } catch (_) {}
   }
 }
@@ -399,6 +455,11 @@ function koseCarpismasi(o, cx, cy) {
     if (dot > 0) { t.vx = (t.vx - 2 * dot * nx) * SEKME; t.vy = (t.vy - 2 * dot * ny) * SEKME; }
   }
 }
+function golBilgi(o, kim, ceza) {   // gi: golü atan, ga: asist (oyuncu sırası: mavi, sonra kırmızı), kk: kendi kalesine
+  const b = ceza ? { g: -1, a: -1, kk: 0 } : NF.golBul(o.dok || [], o.T, kim);
+  o.dok = [];
+  return { gi: b.g, ga: b.a, kk: b.kk };
+}
 function golBaslat(o, kim, ceza) {
   if (o.gol.aktif) return;
   const t = o.top;
@@ -409,9 +470,9 @@ function golBaslat(o, kim, ceza) {
   const vs = Math.sqrt(t.vx * t.vx + t.vy * t.vy), sallanma = Math.min(18, Math.max(5, vs * 0.8));
   if (kim === 'mavi') o.skorM++; else o.skorK++;
   if (o.rec || o.sayac <= 0) { if (!o.rec) o.rec = { f: [], g: [] }; o.rec.g.push([Math.round(o.tick * STEP / 100) / 10, kim === 'mavi' ? 0 : 1, o.skorM, o.skorK]); }
-  yayin(o, { k: 'g', t: zaman(o), w: kim, m: o.skorM, r: o.skorK, s: Math.round(sallanma * 10) / 10, p: ceza ? 1 : 0 });
+  yayin(o, { k: 'g', t: zaman(o), w: kim, m: o.skorM, r: o.skorK, s: Math.round(sallanma * 10) / 10, p: ceza ? 1 : 0, ...golBilgi(o, kim, ceza) });
   if (o.altin || o.skorM >= HEDEF_GOL || o.skorK >= HEDEF_GOL) o.bitenKim = kim;   // altın gol: ilk atan kazanır
-  t.vx *= 0.2; t.vy *= 0.2;
+  t.vx *= 0.55; t.vy *= 0.55;   // top ağa girip filede yaylansın
 }
 function santraSifirla(o) {
   const t = o.top, G = o.G;
@@ -613,11 +674,11 @@ function durum(o) {   // oda -> fizik durumu
 function izle(o) { for (const [d] of o.liste) { d.hedefX = d.x; d.hedefY = d.y; } }
 function adim(o) {
   const t = o.top, G = o.G;
-  if (o.sayac > 0) { o.sayac--; const S = durum(o); S.donuk = true; NF.adim(S); izle(o); return; }
+  if (o.sayac > 0) { o.sayac--; o.santraT = o.tick; const S = durum(o); S.donuk = true; NF.adim(S); izle(o); return; }
 
   if (o.gol.aktif) {
     o.gol.z--;
-    t.x += t.vx; t.y += t.vy; t.vx *= 0.85; t.vy *= 0.85;
+    t.x += t.vx; t.y += t.vy; t.vx *= 0.85; t.vy *= 0.85; NF.file(t, o.G);
     { const S = durum(o); S.donuk = true; S.santra = ''; NF.adim(S); izle(o);   // gol anında diskler hareket edebilir (top ağda)
       for (const [d] of o.liste) if (d.gir && d.gir.ham !== undefined) { d.gir.b = d.gir.ham; d.gir.tut = 0; } }
     if (o.gol.z <= 0) {
@@ -644,6 +705,7 @@ function adim(o) {
   for (const [d] of o.liste) { if (d.gir && (d.gir.b & 3)) d.gt = 6; else if (d.gt > 0) d.gt--; }   // şut tuşu görünümü (kısa dokunuş da görünsün)
     for (const [d] of o.liste) if (d.gir && d.gir.ham !== undefined) { d.gir.b = d.gir.ham; d.gir.tut = 0; }
   izle(o);
+  if (sn.temas) NF.golKaydi(o.dok || (o.dok = []), sn.temas, o.tick);
   if (sn.dokunan) { o.sonVuran = sn.dokunan; if (o.santra) o.santra = ''; }
   if (sn.vur) olay(o, 1);
   if (sn.direk) olay(o, 2);
@@ -685,13 +747,14 @@ function goruntu(o) {
   for (const d of o.dk.mavi) m.push(r(d.x), r(d.y));
   for (const d of o.dk.kirmizi) rk.push(r(d.x), r(d.y));
   const e = [];
-  for (const d of o.dk.mavi.concat(o.dk.kirmizi)) e.push(r(d.vx), r(d.vy), (d.sbek || 0) + (d.u1 ? 1000 : 0) + (d.sp ? 2000 : 0) + (d.u2 ? 4000 : 0) + (d.gt > 0 ? 8000 : 0) + 1000 * ((d.xa === 3 ? 16 : 0) + 32 * Math.min(63, d.xt | 0) + 2048 * Math.min(63, d.kt | 0) + 131072 * (d.ss | 0) + 8388608 * (d.kp | 0) + 536870912 * (d.gw | 0) + 34359738368 * Math.round((d.gs || 0) * 4)), d.bek || 0);
+  for (const d of o.dk.mavi.concat(o.dk.kirmizi)) e.push(r(d.vx), r(d.vy), (d.sbek || 0) + (d.u1 ? 1000 : 0) + (d.sp ? 2000 : 0) + (d.u2 ? 4000 : 0) + (d.gt > 0 ? 8000 : 0) + 1000 * ((d.xa === 3 ? 16 : 0) + 32 * Math.min(63, d.xt | 0) + 2048 * Math.min(63, d.kt | 0) + 131072 * (d.ss | 0) + 536870912 * (d.gw | 0) + 34359738368 * Math.round((d.gs || 0) * 4)), d.bek || 0);
   const now = Date.now();
   const q = o.santra === 'mavi' ? 1 : o.santra === 'kirmizi' ? 2 : 0, ys = o.ySide === 'mavi' ? 1 : o.ySide === 'kirmizi' ? 2 : 0;
   const anahtar = b.join() + '|' + m.join() + '|' + rk.join() + '|' + g + v + '|' + Math.ceil(o.sayac / 60) + '|' + q + ys + '|' + Math.ceil(o.mt / 60) + o.altin;
   if (g === 0 && !durumDegisti && anahtar === o.sSonAnahtar && now - o.sSonZaman < 250) return;   // hiçbir şey kıpırdamıyor: bant genişliği harcama
   o.sSonAnahtar = anahtar; o.sSonZaman = now; o.sSonG = g; o.sSonV = v;
-  yayin(o, { k: o.v2 ? 's2' : 's', t: zaman(o), b: b, m: m, r: rk, e: e, g: g, z: o.gol.z, v: v, c: o.sayac, q: q, ys: ys, yt: o.yTick, mt: Math.ceil(o.mt / 60), al: o.altin ? 1 : 0 }, true);
+  yayin(o, { k: o.v2 ? 's2' : 's', t: zaman(o), b: b, m: m, r: rk, e: e, g: g, z: o.gol.z, v: v, c: o.sayac, q: q, ys: ys, yt: o.yTick, mt: Math.ceil(o.mt / 60), al: o.altin ? 1 : 0,
+    x: o.dk.mavi.concat(o.dk.kirmizi).map(d => (d.k1p | 0) + 32 * (d.k2p | 0) + 1024 * (d.up | 0) + (d.o1 ? 8192 : 0) + (d.o2 ? 16384 : 0) + 32768 * (d.t1 | 0) + 524288 * (d.t2 | 0)) }, true);   // şut/XS tuş sayaçları: istemci tahmini sunucuyla aynı olsun
 }
 
 /* ---------------- Maç yaşam döngüsü ---------------- */
